@@ -44,6 +44,12 @@ jobs:
         shell: bash
         run: test "v$(node -p "require('./package.json').version")" = "${GITHUB_REF_NAME}"
       - run: npm ci
+      # Create the release first: electron-builder uploads files in parallel and,
+      # left to create it itself, can race and make two releases for one tag.
+      - name: Create the release
+        shell: bash
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "Esterea POS ${GITHUB_REF_NAME#v}" --notes "Windows installer: Esterea-POS-Setup.exe. Mac: Esterea-POS-mac-arm64.dmg (Apple silicon) or Esterea-POS-mac-x64.dmg (Intel)."
       - run: npx electron-builder --win --x64 --publish always
 
   # macOS is a testing build; hosted Mac runners are sometimes unavailable,
