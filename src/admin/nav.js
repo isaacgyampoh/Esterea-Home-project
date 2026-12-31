@@ -35,6 +35,13 @@ export const NAV = [
       { id: 'staff',     label: 'Staff',     icon: 'staff' },
     ],
   },
+  {
+    section: 'System',
+    items: [
+      { id: 'hardware',  label: 'POS Hardware', icon: 'print' },
+      { id: 'install',   label: 'Apps & Install', icon: 'download' },
+    ],
+  },
 ]
 
 export const NAV_FLAT = NAV.flatMap(s => s.items)

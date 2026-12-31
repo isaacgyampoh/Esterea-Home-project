@@ -4,7 +4,7 @@ import { NAV } from './nav'
 import Icon from './ui/Icon'
 import { useToastHost } from './lib/hooks'
 import { supabase } from './lib/supabase'
-import { login, loadSession, saveSession, clearSession, canAccess, landingPage } from './lib/auth'
+import { login, loadSession, saveSession, signOut, restoreSession, canAccess, landingPage, LoginError } from './lib/auth'
 import { registerServiceWorker } from './lib/install'
 import { InstallBanner, InstallButton } from './ui/Install'
 
@@ -23,12 +23,15 @@ import Reports from './pages/Reports'
 import Staff from './pages/Staff'
 import Services from './pages/Services'
 import Bookings from './pages/Bookings'
+import Hardware from './pages/Hardware'
+import Apps from './pages/Apps'
 
 const PAGES = {
   dashboard: Dashboard, pos: POS, invoices: Invoices, receipts: Receipts, refunds: Refunds,
   products: Products, promos: Promos, restock: Restock, stock: StockAdjust,
   services: Services, bookings: Bookings,
   customers: Customers, expenses: Expenses, reports: Reports, staff: Staff,
+  hardware: Hardware, install: Apps,
 }
 
 /* ─── Live counts for nav badges: what is waiting on someone ─── */
@@ -59,10 +62,13 @@ function Auth({ onOk }) {
   const submit = async e => {
     e.preventDefault()
     setBusy(true); setErr('')
-    const session = await login(cred)
-    setBusy(false)
-    if (session) onOk(session)
-    else setErr('Incorrect password or PIN')
+    try {
+      const session = await login(cred)
+      if (session) onOk(session)
+      else setErr('Incorrect password or PIN')
+    } catch (e2) {
+      setErr(e2 instanceof LoginError ? e2.message : 'Sign-in failed. Try again.')
+    } finally { setBusy(false) }
   }
   return (
     <div className="admin" style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', background: 'var(--page)' }}>
@@ -87,6 +93,19 @@ export default function Admin() {
 
   useEffect(() => { registerServiceWorker() }, [])
 
+  // Desktop app / installed PWA: a stored Supabase session survives restarts.
+  const [restoring, setRestoring] = useState(() => !loadSession())
+  useEffect(() => {
+    if (!restoring) return
+    let live = true
+    restoreSession().then(s => {
+      if (!live) return
+      if (s) { saveSession(s); setSession(s); setTab(landingPage(s)) }
+      setRestoring(false)
+    }, () => live && setRestoring(false))
+    return () => { live = false }
+  }, [restoring])
+
   // Refresh on sign-in and on every page change, so a fulfilled order or a
   // handled booking clears its badge as soon as you move on.
   useEffect(() => {
@@ -97,9 +116,10 @@ export default function Admin() {
   }, [session, tab])
 
   const onOk = s => { saveSession(s); setSession(s); setTab(landingPage(s)) }
-  const logout = () => { clearSession(); setSession(null) }
+  const logout = () => { signOut(); setSession(null) }
   const nav = id => { setTab(id); setDrawer(false) }
 
+  if (!session && restoring) return <div className="admin" style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', color: 'var(--ink-3)', fontSize: 13 }}>Loading…</div>
   if (!session) return <Auth onOk={onOk} />
 
   // nav filtered by what this session can access

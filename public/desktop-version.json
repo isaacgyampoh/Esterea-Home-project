@@ -1,0 +1,14 @@
+{
+  "version": "1.0.0",
+  "released": "2026-12-31",
+  "windows": {
+    "url": "https://github.com/isaacgyampoh/Esterea-Home-project/releases/latest/download/Esterea-POS-Setup.exe",
+    "requirements": "Windows 10 or 11, 64-bit"
+  },
+  "mac": {
+    "arm64": "https://github.com/isaacgyampoh/Esterea-Home-project/releases/latest/download/Esterea-POS-mac-arm64.dmg",
+    "x64": "https://github.com/isaacgyampoh/Esterea-Home-project/releases/latest/download/Esterea-POS-mac-x64.dmg",
+    "requirements": "macOS 11 or later"
+  },
+  "releases": "https://github.com/isaacgyampoh/Esterea-Home-project/releases"
+}

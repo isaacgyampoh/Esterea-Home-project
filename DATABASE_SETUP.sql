@@ -138,8 +138,11 @@ alter table staff add column if not exists role text default 'Staff';
 
 -- ─── AUTH / SETTINGS ───
 create table if not exists settings (key text primary key, value text);
-insert into settings (key, value) values ('admin_password', 'esterea2026')
-  on conflict (key) do nothing;
+-- No default admin password. After PRODUCTION_SECURITY.sql, set the first one
+-- from the SQL editor (stored only as a bcrypt hash):
+--   insert into settings (key, value)
+--   values ('admin_password_hash', extensions.crypt('<a long password>', extensions.gen_salt('bf', 10)))
+--   on conflict (key) do update set value = excluded.value;
 
 -- ─── SERVICES ───
 create table if not exists services (

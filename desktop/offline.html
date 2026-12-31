@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Esterea POS — offline</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f6f5ef; font: 15px/1.5 "Inter", system-ui, sans-serif; color: #111827 }
+  .card { background: #fff; border: 1px solid #e5e7eb; border-radius: 18px; padding: 36px 34px; width: 380px; text-align: center }
+  .logo { width: 52px; height: 52px; border-radius: 14px; background: #11311f; color: #c3ec5c; display: grid; place-items: center; font-weight: 800; font-size: 24px; margin: 0 auto 16px }
+  h1 { font-size: 19px; margin: 0 0 6px } p { color: #6b7280; font-size: 13.5px; margin: 0 0 20px }
+  button { width: 100%; height: 46px; border: 0; border-radius: 10px; background: #11311f; color: #fff; font: inherit; font-weight: 700; cursor: pointer }
+  small { display: block; margin-top: 14px; color: #9ca3af; font-size: 11.5px }
+</style></head>
+<body><div class="card">
+  <div class="logo">E</div>
+  <h1>Can't reach Esterea</h1>
+  <p>The till needs the internet to load products and record sales. Check the network cable or Wi-Fi.</p>
+  <button id="retry">Try again</button>
+  <small id="why"></small>
+</div>
+<script>
+  const q = new URLSearchParams(location.search), url = q.get('url')
+  document.getElementById('why').textContent = (q.get('reason') || '') + ' · retrying automatically'
+  const go = () => { if (url) location.href = url }
+  document.getElementById('retry').onclick = go
+  setInterval(() => navigator.onLine && go(), 10000)
+</script>
+</body></html>

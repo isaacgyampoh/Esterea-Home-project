@@ -1,0 +1,28 @@
+/* Install options — shared by estereahome.com/install and the admin. */
+.inst { --forest: #11311f; --lime: #c3ec5c; --ink: #111827; --ink-2: #6b7280; --line: #e5e7eb; font-family: "Inter", system-ui, sans-serif; color: var(--ink); }
+.inst * { box-sizing: border-box; }
+.inst__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+.inst__card { background: #fff; border: 1px solid var(--line); border-radius: 18px; padding: 22px; display: flex; flex-direction: column; gap: 12px; }
+.inst__card--main { background: var(--forest); color: #fff; border-color: var(--forest); }
+.inst__head { display: flex; align-items: center; gap: 12px; }
+.inst__ico { width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; background: #f3f4f6; color: var(--forest); flex-shrink: 0; }
+.inst__card--main .inst__ico { background: rgba(255,255,255,.1); color: var(--lime); }
+.inst__t { font-size: 16px; font-weight: 800; letter-spacing: -.01em; }
+.inst__s { font-size: 12px; color: var(--ink-2); margin-top: 1px; }
+.inst__card--main .inst__s { color: rgba(255,255,255,.6); }
+.inst__p { font-size: 13px; line-height: 1.55; color: var(--ink-2); margin: 0; }
+.inst__card--main .inst__p { color: rgba(255,255,255,.75); }
+.inst__btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 46px; padding: 0 18px; border-radius: 11px; border: 0; font: inherit; font-size: 14px; font-weight: 700; text-decoration: none; cursor: pointer; background: var(--forest); color: #fff; }
+.inst__btn--lime { background: var(--lime); color: var(--forest); }
+.inst__btn--line { background: #fff; color: var(--ink); border: 1px solid var(--line); }
+.inst__btns { display: flex; gap: 8px; flex-wrap: wrap; }
+.inst__btns .inst__btn { flex: 1 1 140px; }
+.inst__steps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 9px; counter-reset: s; }
+.inst__steps li { counter-increment: s; display: flex; gap: 10px; font-size: 13px; line-height: 1.5; }
+.inst__steps li::before { content: counter(s); width: 22px; height: 22px; border-radius: 50%; background: var(--forest); color: #fff; font-size: 11px; font-weight: 700; display: grid; place-items: center; flex-shrink: 0; margin-top: 1px; }
+.inst__card--main .inst__steps li::before { background: var(--lime); color: var(--forest); }
+.inst__meta { display: flex; gap: 8px; flex-wrap: wrap; }
+.inst__chip { font-size: 11px; font-weight: 600; padding: 3px 9px; border-radius: 20px; background: #f3f4f6; color: var(--ink-2); }
+.inst__card--main .inst__chip { background: rgba(255,255,255,.1); color: rgba(255,255,255,.8); }
+.inst__note { font-size: 12px; line-height: 1.5; background: #fef3c7; color: #92400e; border-radius: 10px; padding: 9px 11px; }
+.inst__ok { font-size: 13px; font-weight: 600; color: #15803d; }

@@ -3,6 +3,7 @@ import { supabase } from './lib/supabase'
 
 // Customers never download the admin: it is its own chunk, fetched on /#/admin.
 const Admin = lazy(() => import('./admin/Admin.jsx'))
+const InstallPage = lazy(() => import('./install/InstallPage.jsx'))
 
 const PAYSTACK_KEY  = 'pk_live_e77125e62b94f8222c402f584769d28fe505c92b'
 const WA            = '233547927722'
@@ -37,6 +38,9 @@ const stockOf     = (p, variant) => variant
   ? Number(variantsOf(p).find(v => v.name === variant)?.quantity || 0)
   : Number(p?.quantity || 0)
 const newOrderRef = orderNo => `PAY-${orderNo}-${Date.now()}`
+// Never cost prices: the public key is only allowed these columns.
+const PUBLIC_PRODUCT_COLS = 'id,name,category,description,image,price,quantity,variant_label,variants,visible,wholesale_price,wholesale_min_qty,created_at'
+const isMissingFn = e => e?.code === 'PGRST202' || /not find the function|does not exist/i.test(e?.message || '')
 const fallbackOrderNo = () => `EST-${Date.now().toString(36).toUpperCase()}`
 
 // Cart survives refreshes and closed tabs; prices are re-checked on load.
@@ -130,6 +134,9 @@ const CardSkel = () => (
 
 /* ─── ROOT ─── */
 export default function App() {
+  if (window.location.pathname.replace(/\/+$/, '') === '/install') return (
+    <Suspense fallback={null}><InstallPage /></Suspense>
+  )
   if (page() === 'admin') return (
     <Suspense fallback={<div style={{ minHeight:'100vh', display:'grid', placeItems:'center', color:'#9ca3af', fontSize:13 }}>Loading…</div>}>
       <Admin />
@@ -486,7 +493,7 @@ function Store() {
   async function load() {
     try {
       const [{ data: p, error: pe },{ data: pr },{ data: sv }] = await Promise.all([
-        supabase.from('products').select('*').eq('visible',true).order('name'),
+        supabase.from('products').select(PUBLIC_PRODUCT_COLS).eq('visible',true).order('name'),
         supabase.from('promos').select('*').gte('end_date', new Date().toISOString()),
         supabase.from('services').select('*').eq('visible',true).order('sort').then(r=>r, ()=>({data:[]})),
       ])
@@ -584,12 +591,21 @@ function Store() {
       const now   = new Date().toISOString()
       // The database reprices the order from the catalogue (ORDERS_PATCH.sql),
       // so charge what it saved, never what this browser computed.
-      const { data: saved, error: insErr } = await supabase.from('whatsapp_orders')
+      // Insert without reading back: shoppers may place orders but not read
+      // them. order_quote() returns what the database priced it at.
+      const { error: insErr } = await supabase.from('whatsapp_orders')
         .insert({ order_no:orderNo, date:now, customer_name:name.trim(), customer_phone:ph, items, subtotal:ct, delivery_fee:0, total:ct, address:fulfill==='pickup'?'PICKUP':addr.trim(), notes:notes.trim(), status:'Pending', paystack_ref:ref, created_at:now })
-        .select('total').single()
       // Never open Paystack on a failed insert — charging with no saved order is worse than not charging.
       if (insErr) throw new Error(insErr.message.startsWith('Only ') || insErr.message.includes('no longer') || insErr.message.includes('refresh') ? insErr.message : `Could not save your order: ${insErr.message}`)
-      const total = Number(saved?.total ?? ct)
+      let quoted = null
+      const { data: q, error: qErr } = await supabase.rpc('order_quote', { p_order_no: orderNo, p_ref: ref })
+      if (!qErr) quoted = q
+      else if (isMissingFn(qErr)) {                       // before PRODUCTION_SECURITY.sql
+        const { data: row } = await supabase.from('whatsapp_orders').select('total').eq('order_no', orderNo).maybeSingle()
+        quoted = row?.total
+      }
+      if (quoted == null) throw new Error('Could not confirm your order total. Please try again.')
+      const total = Number(quoted)
       if (Math.abs(total - ct) > 0.005) {
         load()   // pull fresh prices so the cart shows what will be charged
         throw new Error(`Prices have changed — your total is now ${ghs(total)}. Please review your cart.`)
@@ -599,7 +615,8 @@ function Store() {
         currency:'GHS', reference:ref, channels:['mobile_money'], metadata:{order_no:orderNo},
         onSuccess: async ()=>{
           // Optimistic: the Paystack webhook is what marks it verified and takes stock.
-          const {error:updErr} = await supabase.from('whatsapp_orders').update({status:'Paid',paid_at:new Date().toISOString()}).eq('order_no',orderNo).eq('status','Pending')
+          let {error:updErr} = await supabase.rpc('client_mark_paid', { p_order_no: orderNo, p_ref: ref })
+          if (isMissingFn(updErr)) ({error:updErr} = await supabase.from('whatsapp_orders').update({status:'Paid',paid_at:new Date().toISOString()}).eq('order_no',orderNo).eq('status','Pending'))
           if (updErr) console.error('[checkout] paid but order not updated', orderNo, updErr)
           setOrderResult({orderNo,total,fulfill}); setCart([]); setName(''); setPhone(''); setAddr(''); setNotes('')
           go('success','/success'); setSubmitting(false)
@@ -614,7 +631,8 @@ function Store() {
     const ph = fmtPh(tPhone)
     if(!ph) return; setTracking(true)
     // '+233…' covers orders saved before phone numbers were normalised.
-    const {data}=await supabase.from('whatsapp_orders').select('id,order_no,total,status,items,date,created_at').in('customer_phone',[ph,'+'+ph]).order('date',{ascending:false}).limit(10)
+    let {data, error} = await supabase.rpc('track_orders', { p_phone: ph })
+    if (isMissingFn(error)) ({data} = await supabase.from('whatsapp_orders').select('id,order_no,total,status,items,date,created_at').in('customer_phone',[ph,'+'+ph]).order('date',{ascending:false}).limit(10))
     setTOrders(data||[]); setTracked(true); setTracking(false)
   }
   const itemsOf = o => { try { return typeof o.items==='string' ? JSON.parse(o.items) : (o.items||[]) } catch { return [] } }
@@ -987,7 +1005,7 @@ function Store() {
           {tracked && tOrders.length===0 && <p style={{ textAlign:'center', color:'#bbb', fontSize:13, padding:'40px 0' }}>No orders found.</p>}
           <div style={{ display:'flex', flexDirection:'column', gap:1 }}>
             {tOrders.map(o=>(
-              <div key={o.id} className="anim-up" style={{ padding:'16px 0', borderBottom:'1px solid #e2e2e2' }}>
+              <div key={o.order_no || o.id} className="anim-up" style={{ padding:'16px 0', borderBottom:'1px solid #e2e2e2' }}>
                 <div style={{ display:'flex', justifyContent:'space-between', alignItems:'flex-start', marginBottom:6 }}>
                   <div>
                     <div style={{ fontSize:10, letterSpacing:'.06em', color:'#aaa', marginBottom:2 }}>{o.order_no}</div>

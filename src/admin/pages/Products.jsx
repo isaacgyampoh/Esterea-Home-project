@@ -37,6 +37,8 @@ export default function Products() {
   async function save() {
     setSaving(true)
     const { id, ...data } = editing
+    data.barcode = String(data.barcode ?? '').trim() || null
+    if (data.barcode === null && !('barcode' in editing)) delete data.barcode   // column may not exist yet
     // if variable, total stock = sum of variant stock; clean empty variants
     if (data.variants?.length > 0) {
       data.variants = data.variants.filter(v => v.name?.trim())
@@ -46,7 +48,7 @@ export default function Products() {
       ? await supabase.from('products').update(data).eq('id', id)
       : await supabase.from('products').insert(data)
     setSaving(false)
-    if (res.error) return toast(res.error.message, 'bad')
+    if (res.error) return toast(/barcode/.test(res.error.message) ? 'Barcodes need the latest database update — save without a barcode for now.' : res.error.message, 'bad')
     toast(id ? 'Product updated' : 'Product added', 'good')
     setEditing(null); reload()
   }
@@ -121,6 +123,7 @@ export default function Products() {
           <ImageUpload value={editing.image} onChange={v => setEditing({ ...editing, image: v })} />
           <div style={{ marginTop: 18 }}>
             <Input label="Name" required value={editing.name} onChange={e => setEditing({ ...editing, name: e.target.value })} placeholder="e.g. Ceramic Vase" />
+          <Input label="Barcode" hint="(optional — scan it into this box)" value={editing.barcode || ''} onChange={e => setEditing({ ...editing, barcode: e.target.value })} onKeyDown={e => { if (e.key === 'Enter') e.preventDefault() }} placeholder="e.g. 6291041500213" />
             <Combo label="Category" options={categories} value={editing.category} onChange={v => setEditing({ ...editing, category: v })} placeholder="Select or type a category…" />
             <TextArea label="Description" hint="(optional)" rows={2} value={editing.description} onChange={e => setEditing({ ...editing, description: e.target.value })} placeholder="Short description shown to customers" />
             <div className="formgrid-2">

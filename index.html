@@ -14,7 +14,7 @@
     // manifest as if it were static. The install prompt is captured here
     // because it can fire before the admin bundle has loaded.
     (function () {
-      if (location.hash.indexOf('#/admin') !== 0) return
+      if (location.hash.indexOf('#/admin') !== 0 && location.pathname.replace(/\/+$/, '') !== '/install') return
       var h = document.head, add = function (tag, attrs) { var el = document.createElement(tag); for (var k in attrs) el.setAttribute(k, attrs[k]); h.appendChild(el) }
       add('link', { rel: 'manifest', href: '/admin.webmanifest' })
       add('meta', { name: 'apple-mobile-web-app-capable', content: 'yes' })

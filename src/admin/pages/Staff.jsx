@@ -14,7 +14,7 @@ let hasPinColumn = null
 
 export default function Staff() {
   const { data, loading, reload } = useAsync(async () => {
-    // Never select `pin`. SECURITY_PATCH.sql revokes it from the anon key, and
+    // Never select `pin`. PRODUCTION_SECURITY.sql only grants the safe columns, and
     // `select('*')` would then fail outright with "permission denied for column".
     const cols = 'id,name,role,phone,active,created_at'
     if (hasPinColumn !== false) {
@@ -45,7 +45,10 @@ export default function Staff() {
       if (clash) return toast('That PIN is already in use', 'bad')
     }
     setSaving(true)
+    // has_pin is computed by the database and created_at is set once: never send them back
     const { id, ...d } = form
+    delete d.has_pin; delete d.created_at
+    if (!d.pin) delete d.pin        // blank = keep the current PIN
     const res = id ? await supabase.from('staff').update(d).eq('id', id) : await supabase.from('staff').insert(d)
     setSaving(false)
     if (res.error) return toast(res.error.message, 'bad')

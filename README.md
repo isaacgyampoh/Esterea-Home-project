@@ -36,9 +36,9 @@ idempotent: safe to re-run, it only adds what is missing.
 | `DATABASE_SETUP.sql` | Tables, default services, policies |
 | `COLUMN_PATCH.sql` | Columns missing from tables that pre-date the rebuild |
 | `VARIANTS_SETUP.sql` | Product variants (colour/size, each with own stock) |
-| `SECURITY_PATCH.sql` | Hides the admin password and staff PINs from the public key |
 | `WEBHOOK_SETUP.sql` | `payment_verified` flag for the Paystack webhook |
 | `ORDERS_PATCH.sql` | Database-side order pricing, atomic stock, stock taken on verified payment |
+| `PRODUCTION_SECURITY.sql` | Real access control: hashed credentials, row level security, idempotent POS sales. Needs the `pos-auth` function. Run after `ORDERS_PATCH.sql`, and never re-run `ORDERS_PATCH.sql` after it |
 
 `DIAGNOSE_PAYMENTS.sql` is read-only troubleshooting for checkout.
 
@@ -61,8 +61,11 @@ safe; SQL-then-code can briefly break checkout.
   (`adjust_stock()`), per variant where the product has variants.
 
 ## Access & roles
-- **Admin** signs in with the admin password. Change the setup default in
-  Staff & Access before going live; it is public in this repository. Full access.
+- **Admin** signs in with the admin password; **staff** with a 4–6 digit PIN.
+  Both are checked server-side by the `pos-auth` Edge Function against bcrypt
+  hashes, which returns a Supabase session. Row level security enforces the
+  role on every request, so the public key alone reads nothing private.
+  Deploy: `supabase functions deploy pos-auth --no-verify-jwt`.
 - **Staff / Cashiers** sign in with a 4–6 digit PIN. They only see POS,
   Receipts, Online Orders, and Refunds. Every sale records who made it.
 
@@ -99,3 +102,22 @@ almost everything. Anyone who extracts the key from the site bundle can
 read sales and customers or change products without signing in. Fixing
 this means moving staff sign-in to Supabase Auth and tightening policies
 so only authenticated staff can touch admin tables.
+
+## Desktop POS app (`desktop/`)
+Electron app for the shop tills. It opens the live admin, so data is always
+production, and adds direct receipt printing and the cash drawer through a
+bridge only estereahome.com may call (`desktop/preload.js`).
+
+- Printers: installed Windows/macOS printers (driver), ESC/POS over USB or a
+  built-in printer (raw through the spooler), ESC/POS network (port 9100),
+  58 or 80 mm, plus a simulator that saves prints to files.
+- Cash drawer: kicked through the receipt printer; opens on cash sales;
+  manual opening for managers only. Settings per till in **POS Hardware**.
+- Barcode scanners: keyboard-wedge, on the POS screen.
+- `cd desktop && npm test` runs the hardware tests; `npm run sim-printer`
+  starts a pretend network printer.
+- Release: bump `version` in `desktop/package.json` and
+  `public/desktop-version.json`, push a tag `vX.Y.Z`. GitHub Actions tests on
+  Windows and macOS (including a real Windows spooler print), builds the
+  installers and publishes the release; installed Windows apps update
+  themselves from it. Downloads: estereahome.com/install.

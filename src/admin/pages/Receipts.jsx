@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { ghs, fmtDateTime } from '../lib/format'
 import { useAsync, toast } from '../lib/hooks'
-import { adjustStockLines } from '../lib/stock'
+import { voidSale as voidOnce } from '../lib/sales'
+import { printReceipt, isDesktopApp } from '../lib/hardware'
 import { Button, SearchBar, Spinner, Empty, Badge } from '../ui'
 import { PageHeader, Panel, Table } from '../ui/Layout'
 import Modal from '../ui/Modal'
@@ -18,14 +19,22 @@ export default function Receipts() {
 
   async function voidSale(s) {
     if (!confirm(`Void receipt ${s.receipt_no}? Its items go back into stock. This cannot be undone.`)) return
-    // Only the request that flips voided false→true returns stock, so a
+    // Only the call that flips voided false→true returns stock, so a
     // double-click or a second till can't restock the same sale twice.
-    const { data: flipped, error } = await supabase.from('sales').update({ voided: true }).eq('id', s.id).eq('voided', false).select('id')
-    if (error) return toast(error.message, 'bad')
-    const stockErr = flipped?.length ? await adjustStockLines(s.items, +1) : null
-    if (stockErr) toast(`Receipt voided, but stock was not returned: ${stockErr.message}`, 'bad')
-    else toast('Receipt voided · stock returned', 'good')
+    const r = await voidOnce(s)
+    if (!r.ok) return toast(r.error.message, 'bad')
+    if (r.stockErr) toast(`Receipt voided, but stock was not returned: ${r.stockErr.message}`, 'bad')
+    else toast(r.already ? 'Receipt was already voided' : 'Receipt voided · stock returned', 'good')
     setDetail(null); reload()
+  }
+
+  const [printing, setPrinting] = useState(false)
+  async function reprint(s) {
+    if (!isDesktopApp()) return window.print()
+    setPrinting(true)
+    const r = await printReceipt(s, { reprint: true })
+    setPrinting(false)
+    toast(r.ok ? 'Receipt reprinted' : `Receipt did not print: ${r.error}`, r.ok ? 'good' : 'bad')
   }
 
   return (
@@ -54,7 +63,7 @@ export default function Receipts() {
         <Modal title={`Receipt ${detail.receipt_no}`} onClose={() => setDetail(null)}
           footer={<>
             {!detail.voided && <Button variant="bad" onClick={() => voidSale(detail)}>Void</Button>}
-            <Button variant="line" icon="print" onClick={() => window.print()}>Print</Button>
+            <Button variant="line" icon="print" disabled={printing} onClick={() => reprint(detail)}>{printing ? 'Printing…' : 'Reprint'}</Button>
             <Button onClick={() => setDetail(null)}>Done</Button>
           </>}>
           <div className="receipt">

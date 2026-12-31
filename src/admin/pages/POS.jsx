@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { ghs, isoNow, fmtDateTime, fmtPhone, shortId } from '../lib/format'
-import { adjustStockLines } from '../lib/stock'
+import { saveSale, newSaleId } from '../lib/sales'
+import { afterSale, printReceipt, openDrawer, canOpenDrawer, isDesktopApp, useBarcodeScanner, findByBarcode } from '../lib/hardware'
 import { cdn } from '../lib/cloudinary'
 import { useAsync, toast } from '../lib/hooks'
 import { SearchBar, Spinner, Empty, Button, Badge } from '../ui'
@@ -35,7 +36,9 @@ export default function POS({ session }) {
   const [lastSale, setLastSale] = useState(null)
   const [cartOpen, setCartOpen] = useState(false)   // phones: cart is a bottom sheet
 
-  const list = (products || []).filter(p => !search || p.name.toLowerCase().includes(search.toLowerCase()))
+  const q = search.trim().toLowerCase()
+  const list = (products || []).filter(p => !q || p.name.toLowerCase().includes(q) || (p.barcode && String(p.barcode).toLowerCase() === q))
+  const [printState, setPrintState] = useState(null)   // result of the last receipt print
 
   const [variantPick, setVariantPick] = useState(null) // product awaiting variant choice
 
@@ -64,36 +67,80 @@ export default function POS({ session }) {
   const profit = cart.reduce((a, x) => a + (x.price - x.cost) * x.qty, 0) - disc
   const units = cart.reduce((a, x) => a + x.qty, 0)
 
+  // One attempt = one sale id, reused on every retry of this exact cart, so
+  // a double tap or a lost response can never record the sale twice. Any
+  // change to the cart starts a fresh attempt.
+  const pending = useRef(null)
+  const busy = useRef(false)
+  useEffect(() => { pending.current = null }, [cart, disc, payment, customer, phone])
+
   async function complete() {
-    if (!cart.length) return
+    if (!cart.length || busy.current) return
+    busy.current = true
     setSaving(true)
+    if (!pending.current) pending.current = { id: newSaleId(), receipt_no: shortId('POS'), date: isoNow(), stockDone: false }
+    const at = pending.current
     const sale = {
-      receipt_no: shortId('POS'),
-      date: isoNow(),
+      id: at.id, receipt_no: at.receipt_no, date: at.date,
       items: cart.map(x => ({ id: x.id, name: x.name, variant: x.variantName, price: x.price, qty: x.qty })),
       subtotal, discount: disc, total, profit,
       payment, customer_name: customer.trim() || null, customer_phone: phone.trim() || null,
       staff_id: session?.id || null, staff_name: session?.name || 'Admin',
       voided: false,
     }
-    const { error } = await supabase.from('sales').insert(sale)
-    // Atomic per-line decrement: never writes back the stock numbers this
-    // page loaded at open, which may be stale if another till has sold since.
-    const stockErr = error ? null : await adjustStockLines(sale.items, -1)
-    if (!error && sale.customer_phone) rememberCustomer(sale.customer_name, sale.customer_phone)
+    const res = await saveSale(sale, at)
+    busy.current = false
     setSaving(false)
-    if (error) return toast(error.message, 'bad')
-    // The sale is saved either way — but silent stock drift causes overselling.
-    if (stockErr) toast(`Sale saved, but stock did not update: ${stockErr.message}`, 'bad')
-    else toast(`Sale complete · ${ghs(total)}`, 'good')
+    if (!res.ok) {
+      // Nothing is lost: the same tap again retries this same sale.
+      return toast(`Sale not confirmed: ${res.error?.message || 'connection problem'}. Tap Complete Sale to retry — it will not be charged twice.`, 'bad')
+    }
+    pending.current = null
+    if (sale.customer_phone) rememberCustomer(sale.customer_name, sale.customer_phone)
+    if (res.stockErr) toast(`Sale saved, but stock did not update: ${res.stockErr.message}`, 'bad')
+    else toast(res.duplicate ? `Sale already recorded · ${ghs(total)}` : `Sale complete · ${ghs(total)}`, 'good')
     setLastSale(sale)
+    setPrintState(null)
     setCartOpen(false)
     setCart([]); setDiscount(0); setCustomer(''); setPhone(''); reload()
+
+    // Hardware runs after the sale is safely saved; a fault here only
+    // affects the receipt, never the sale.
+    const hw = await afterSale(sale, session)
+    if (hw.drawer && !hw.drawer.ok) toast(`Cash drawer did not open: ${hw.drawer.error}`, 'bad')
+    if (hw.printed) {
+      setPrintState(hw.printed)
+      if (!hw.printed.ok) toast(`Receipt did not print: ${hw.printed.error}. Use Reprint.`, 'bad')
+    }
   }
+
+  async function reprint(sale) {
+    if (!isDesktopApp()) return window.print()
+    setPrintState({ printing: true })
+    const r = await printReceipt(sale, { reprint: printState?.ok === true })
+    setPrintState(r)
+    toast(r.ok ? 'Receipt printed' : `Receipt did not print: ${r.error}`, r.ok ? 'good' : 'bad')
+  }
+
+  async function manualDrawer() {
+    const r = await openDrawer('manual', session)
+    toast(r.ok ? 'Cash drawer opened' : `Cash drawer did not open: ${r.error}`, r.ok ? 'good' : 'bad')
+  }
+
+  useBarcodeScanner(code => {
+    const hit = findByBarcode(products, code)
+    // the scanner also typed into the search box if it had focus
+    setSearch(s => (s.endsWith(code) ? s.slice(0, -code.length) : s))
+    if (!hit) return toast(`No product with barcode ${code}`, 'bad')
+    if (hit.variant) addToCart(hit.product, hit.variant)
+    else add(hit.product)
+    toast(`${hit.product.name} added`)
+  })
 
   return (
     <div>
-      <PageHeader title="Point of Sale" subtitle="In-store sales terminal" />
+      <PageHeader title="Point of Sale" subtitle="In-store sales terminal · scan a barcode or tap a product"
+        action={isDesktopApp() && canOpenDrawer(session) ? <Button variant="line" icon="pos" onClick={manualDrawer}>Open Drawer</Button> : null} />
       <div className="pos">
         <div className="pos__main">
           <div className="mb18"><SearchBar value={search} onChange={setSearch} placeholder="Search products…" /></div>
@@ -193,7 +240,9 @@ export default function POS({ session }) {
       {lastSale && (
         <Modal title="Sale Complete" onClose={() => setLastSale(null)} size="sm"
           footer={<>
-            <Button variant="line" icon="print" onClick={() => window.print()}>Print Receipt</Button>
+            <Button variant="line" icon="print" disabled={printState?.printing} onClick={() => reprint(lastSale)}>
+              {printState?.printing ? 'Printing…' : printState?.ok ? 'Reprint' : printState && !printState.ok && !printState.browser ? 'Retry Print' : 'Print Receipt'}
+            </Button>
             <Button onClick={() => setLastSale(null)}>New Sale</Button>
           </>}>
           <div className="receipt">
