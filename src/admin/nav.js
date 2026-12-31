@@ -5,7 +5,7 @@ export const NAV = [
     items: [
       { id: 'dashboard', label: 'Dashboard', icon: 'dash' },
       { id: 'pos',       label: 'POS',       icon: 'pos' },
-      { id: 'invoices',  label: 'Online Orders', icon: 'invoice', badge: true },
+      { id: 'invoices',  label: 'Online Orders', icon: 'invoice' },
       { id: 'receipts',  label: 'Receipts',  icon: 'receipt' },
       { id: 'refunds',   label: 'Refunds',   icon: 'refund' },
     ],
@@ -23,7 +23,7 @@ export const NAV = [
     section: 'Services',
     items: [
       { id: 'services',  label: 'Services',  icon: 'pkg' },
-      { id: 'bookings',  label: 'Bookings',  icon: 'invoice', badge: true },
+      { id: 'bookings',  label: 'Bookings',  icon: 'invoice' },
     ],
   },
   {

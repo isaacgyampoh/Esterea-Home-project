@@ -12,7 +12,7 @@ const ROLES = ['Manager', 'Staff', 'Cashier']
 // null = not yet probed, false = column absent (pre-migration), true = present
 let hasPinColumn = null
 
-export default function Staff({ session }) {
+export default function Staff() {
   const { data, loading, reload } = useAsync(async () => {
     // Never select `pin`. SECURITY_PATCH.sql revokes it from the anon key, and
     // `select('*')` would then fail outright with "permission denied for column".
@@ -81,7 +81,7 @@ export default function Staff({ session }) {
       <Panel>
         {loading ? <Spinner /> : (
           <Table columns={[{ label: 'Name' }, { label: 'Role' }, { label: 'PIN' }, { label: 'Phone' }, { label: 'Status' }, { label: '', align: 'right' }]} rows={data || []}
-            empty={<Empty icon="staff" title="No staff yet" sub="Run AUTH_SETUP.sql, then add your first staff member." />}
+            empty={<Empty icon="staff" title="No staff yet" sub="Run DATABASE_SETUP.sql, then add your first staff member." />}
             renderRow={s => (
               <tr key={s.id}>
                 <td style={{ fontWeight: 600 }}>{s.name}</td>

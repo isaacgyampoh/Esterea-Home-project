@@ -1,12 +1,24 @@
 import { useState } from 'react'
 import { supabase } from '../lib/supabase'
-import { ghs, today, isoNow, fmtDateTime, shortId } from '../lib/format'
+import { ghs, isoNow, fmtDateTime, fmtPhone, shortId } from '../lib/format'
+import { adjustStockLines } from '../lib/stock'
 import { cdn } from '../lib/cloudinary'
 import { useAsync, toast } from '../lib/hooks'
 import { SearchBar, Spinner, Empty, Button, Badge } from '../ui'
 import { PageHeader } from '../ui/Layout'
 import Modal from '../ui/Modal'
-import Icon from '../ui/Icon'
+
+// Add a walk-in to Customers the first time their phone is given at the till.
+// Best-effort: a failure here must never get in the way of the sale.
+async function rememberCustomer(name, phone) {
+  try {
+    const digits = fmtPhone(phone)
+    if (digits.length < 9) return
+    const { data } = await supabase.from('customers').select('id').in('phone', [phone, digits]).limit(1)
+    if (data?.length) return
+    await supabase.from('customers').insert({ name: name || 'Walk-in', phone: digits, notes: 'Added from POS' })
+  } catch (e) { console.warn('[pos] customer not saved', e) }
+}
 
 export default function POS({ session }) {
   const { data: products, loading, reload } = useAsync(async () => {
@@ -21,6 +33,7 @@ export default function POS({ session }) {
   const [discount, setDiscount] = useState(0)
   const [saving, setSaving] = useState(false)
   const [lastSale, setLastSale] = useState(null)
+  const [cartOpen, setCartOpen] = useState(false)   // phones: cart is a bottom sheet
 
   const list = (products || []).filter(p => !search || p.name.toLowerCase().includes(search.toLowerCase()))
 
@@ -46,8 +59,10 @@ export default function POS({ session }) {
   }))
 
   const subtotal = cart.reduce((a, x) => a + x.price * x.qty, 0)
-  const total = Math.max(0, subtotal - discount)
-  const profit = cart.reduce((a, x) => a + (x.price - x.cost) * x.qty, 0) - discount
+  const disc = Math.min(Math.max(0, discount), subtotal)   // a discount can't exceed the sale
+  const total = subtotal - disc
+  const profit = cart.reduce((a, x) => a + (x.price - x.cost) * x.qty, 0) - disc
+  const units = cart.reduce((a, x) => a + x.qty, 0)
 
   async function complete() {
     if (!cart.length) return
@@ -56,43 +71,23 @@ export default function POS({ session }) {
       receipt_no: shortId('POS'),
       date: isoNow(),
       items: cart.map(x => ({ id: x.id, name: x.name, variant: x.variantName, price: x.price, qty: x.qty })),
-      subtotal, discount, total, profit,
+      subtotal, discount: disc, total, profit,
       payment, customer_name: customer.trim() || null, customer_phone: phone.trim() || null,
       staff_id: session?.id || null, staff_name: session?.name || 'Admin',
       voided: false,
     }
     const { error } = await supabase.from('sales').insert(sale)
-    let stockErr = null
-    if (!error) {
-      // group cart lines by product, decrement variant stock or plain stock
-      const byProduct = {}
-      for (const x of cart) { (byProduct[x.id] ||= []).push(x) }
-      for (const pid of Object.keys(byProduct)) {
-        const lines = byProduct[pid]
-        const prod = products.find(p => p.id === pid)
-        if (!prod) continue
-        const variants = Array.isArray(prod.variants) ? prod.variants : []
-        if (variants.length > 0) {
-          const updated = variants.map(v => {
-            const sold = lines.filter(l => l.variantName === v.name).reduce((a, l) => a + l.qty, 0)
-            return { ...v, quantity: Math.max(0, (v.quantity || 0) - sold) }
-          })
-          const total = updated.reduce((a, v) => a + (v.quantity || 0), 0)
-          const { error: e1 } = await supabase.from('products').update({ variants: updated, quantity: total }).eq('id', pid)
-          stockErr = stockErr || e1
-        } else {
-          const sold = lines.reduce((a, l) => a + l.qty, 0)
-          const { error: e2 } = await supabase.from('products').update({ quantity: Math.max(0, (prod.quantity || 0) - sold) }).eq('id', pid)
-          stockErr = stockErr || e2
-        }
-      }
-    }
+    // Atomic per-line decrement: never writes back the stock numbers this
+    // page loaded at open, which may be stale if another till has sold since.
+    const stockErr = error ? null : await adjustStockLines(sale.items, -1)
+    if (!error && sale.customer_phone) rememberCustomer(sale.customer_name, sale.customer_phone)
     setSaving(false)
     if (error) return toast(error.message, 'bad')
     // The sale is saved either way — but silent stock drift causes overselling.
     if (stockErr) toast(`Sale saved, but stock did not update: ${stockErr.message}`, 'bad')
     else toast(`Sale complete · ${ghs(total)}`, 'good')
     setLastSale(sale)
+    setCartOpen(false)
     setCart([]); setDiscount(0); setCustomer(''); setPhone(''); reload()
   }
 
@@ -118,10 +113,14 @@ export default function POS({ session }) {
           )}
         </div>
 
-        <aside className="pos__cart">
+        {cartOpen && <div className="pos__scrim" onClick={() => setCartOpen(false)} />}
+        <aside className={`pos__cart${cartOpen ? ' pos__cart--open' : ''}`}>
           <div className="cart__head">
             <span>Cart</span>
-            {cart.length > 0 && <span className="cart__count">{cart.reduce((a, x) => a + x.qty, 0)}</span>}
+            <span style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              {cart.length > 0 && <span className="cart__count">{units}</span>}
+              <button className="cart__close" onClick={() => setCartOpen(false)} aria-label="Close cart">×</button>
+            </span>
           </div>
           <div className="cart__body">
             {cart.length === 0 ? <div className="cart__empty">Tap a product to add</div> : cart.map(x => (
@@ -130,9 +129,9 @@ export default function POS({ session }) {
                   <div className="cart__name">{x.name}</div>
                   <div className="cart__price">{ghs(x.price)}</div>
                 </div>
-                <button className="cart__qbtn" onClick={() => setQty(x.lineId, -1)}>−</button>
+                <button className="cart__qbtn" onClick={() => setQty(x.lineId, -1)} aria-label="Less">−</button>
                 <span className="cart__qnum">{x.qty}</span>
-                <button className="cart__qbtn" onClick={() => setQty(x.lineId, +1)}>+</button>
+                <button className="cart__qbtn" onClick={() => setQty(x.lineId, +1)} aria-label="More">+</button>
               </div>
             ))}
           </div>
@@ -140,7 +139,7 @@ export default function POS({ session }) {
             <div className="cart__totrow"><span>Subtotal</span><span>{ghs(subtotal)}</span></div>
             <div className="cart__totrow">
               <span>Discount</span>
-              <input className="cart__disc" type="number" min="0" value={discount === 0 ? '' : discount} placeholder="0.00" onChange={e => setDiscount(Number(e.target.value) || 0)} />
+              <input className="cart__disc" type="number" inputMode="decimal" min="0" value={discount === 0 ? '' : discount} placeholder="0.00" onChange={e => setDiscount(Number(e.target.value) || 0)} />
             </div>
             <div className="cart__total"><span>TOTAL</span><b>{ghs(total)}</b></div>
             {profit > 0 && <div className="cart__profit">Profit: {ghs(profit)}</div>}
@@ -150,13 +149,22 @@ export default function POS({ session }) {
               ))}
             </div>
             <input className="cart__input" placeholder="Customer name (optional)" value={customer} onChange={e => setCustomer(e.target.value)} />
-            <input className="cart__input" placeholder="Phone (optional)" value={phone} onChange={e => setPhone(e.target.value)} />
+            <input className="cart__input" type="tel" inputMode="tel" placeholder="Phone (optional)" value={phone} onChange={e => setPhone(e.target.value)} />
             <button className="cart__cta" disabled={!cart.length || saving} onClick={complete}>
               {saving ? 'Processing…' : `Complete Sale · ${ghs(total)}`}
             </button>
           </div>
         </aside>
       </div>
+
+      {/* Phones: sticky bar to reach the cart without scrolling past every product */}
+      {!cartOpen && (
+        <button className="pos__bar" onClick={() => setCartOpen(true)}>
+          <span className="pos__barcount">{units}</span>
+          <span className="pos__barlabel">{units ? 'View cart' : 'Cart is empty'}</span>
+          <b>{ghs(total)}</b>
+        </button>
+      )}
 
       {variantPick && (
         <Modal title={`Choose ${variantPick.variant_label || 'option'}`} onClose={() => setVariantPick(null)} size="sm"

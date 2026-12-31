@@ -4,7 +4,7 @@
 // forgeable and lost entirely if the customer closes the tab mid-payment. This
 // function is the trustworthy path: Paystack calls it server-side, the
 // signature is verified against the secret key, and only then is the order
-// marked verified.
+// marked verified and (with ORDERS_PATCH.sql) its items taken out of stock.
 //
 // Deploy:  supabase functions deploy paystack-webhook --no-verify-jwt
 // Secret:  supabase secrets set PAYSTACK_SECRET_KEY=sk_live_xxx
@@ -68,6 +68,23 @@ Deno.serve(async (req) => {
 
   const db = createClient(SUPABASE_URL, SERVICE_ROLE)
 
+  // Preferred (ORDERS_PATCH.sql): one transaction that checks the amount,
+  // marks the order verified and takes its items out of stock — exactly
+  // once, however many times Paystack retries this event.
+  const { data: outcome, error: rpcErr } = await db.rpc('confirm_order_payment', { p_ref: reference, p_amount_minor: paidMinor })
+  if (!rpcErr) {
+    if (outcome === 'underpaid') console.error('[paystack] underpaid', reference, { paidMinor })
+    else if (outcome === 'unknown') console.error('[paystack] no order for reference', reference)
+    else console.log('[paystack]', outcome, reference)
+    return new Response(String(outcome), { status: 200 })
+  }
+  const missingFn = rpcErr.code === 'PGRST202' || /not find the function|does not exist/i.test(rpcErr.message)
+  if (!missingFn) {
+    console.error('[paystack] confirm_order_payment failed', reference, rpcErr.message)
+    return new Response('confirm failed', { status: 500 })   // let Paystack retry
+  }
+
+  // ── Fallback until ORDERS_PATCH.sql is run: verify only, no stock change ──
   const { data: order, error } = await db
     .from('whatsapp_orders')
     .select('order_no,total,status')

@@ -1,23 +1,47 @@
-import { useState, useEffect, useCallback } from 'react'
-import { createClient } from '@supabase/supabase-js'
-import Admin from './admin/Admin.jsx'
+import { useState, useEffect, useCallback, lazy, Suspense } from 'react'
+import { supabase } from './lib/supabase'
 
-const SUPABASE_URL  = 'https://tgdtjfquwbtvfsdnvvgm.supabase.co'
-const SUPABASE_ANON = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRnZHRqZnF1d2J0dmZzZG52dmdtIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA0NTM4MjUsImV4cCI6MjA5NjAyOTgyNX0.uXUkodx29_LQNU8pkpbxNnYGFgBYmoFTJHtxVWWAt8E'
+// Customers never download the admin: it is its own chunk, fetched on /#/admin.
+const Admin = lazy(() => import('./admin/Admin.jsx'))
+
 const PAYSTACK_KEY  = 'pk_live_e77125e62b94f8222c402f584769d28fe505c92b'
-const supabase      = createClient(SUPABASE_URL, SUPABASE_ANON)
 const WA            = '233547927722'
 const PHONE         = '0547927722'
 
-const ghs   = n => `GH₵\u00a0${Number(n||0).toFixed(2)}`
+const ghs   = n => `GH₵\u00a0${Number(n||0).toLocaleString('en-GH',{ minimumFractionDigits:2, maximumFractionDigits:2 })}`
 const img   = (url, w=600) => url ? url.replace('/upload/', `/upload/w_${w},q_auto,f_auto/`) : ''
-const fmtPh = p => p.replace(/\s+/g,'').replace(/^0/,'233')
-
-function page() {
-  const h = window.location.hash.replace('#','') || '/'
-  const map = {'/':'home','/shop':'shop','/services':'services','/detail':'detail','/cart':'cart','/checkout':'checkout','/track':'track','/admin':'admin','/success':'success'}
-  return map[h] || 'home'
+// Ghana numbers → 233XXXXXXXXX whatever the customer typed (0…, +233…, spaces).
+const fmtPh = p => {
+  let d = String(p || '').replace(/\D/g, '')
+  if (d.startsWith('233')) return d
+  if (d.startsWith('0')) d = d.slice(1)
+  return d ? '233' + d : ''
 }
+const validPh = p => /^233\d{9}$/.test(fmtPh(p))
+
+// Routes: #/, #/shop, #/p/<product id>, … ('/detail' kept for old links)
+function readRoute() {
+  const h = window.location.hash.replace('#','') || '/'
+  if (h.startsWith('/p/')) return { pg: 'detail', id: decodeURIComponent(h.slice(3)) }
+  const map = {'/':'home','/shop':'shop','/services':'services','/detail':'detail','/cart':'cart','/checkout':'checkout','/track':'track','/admin':'admin','/success':'success'}
+  return { pg: map[h] || 'home', id: null }
+}
+const page = () => readRoute().pg
+
+// Cheapest live promo wins — the same rule the database uses to price orders.
+const activePromo = (promos, id) => promos
+  .filter(pr => pr.product_id === id && new Date(pr.end_date) > new Date())
+  .reduce((best, pr) => (!best || Number(pr.price) < Number(best.price) ? pr : best), null)
+const variantsOf  = p => (Array.isArray(p?.variants) ? p.variants : [])
+const stockOf     = (p, variant) => variant
+  ? Number(variantsOf(p).find(v => v.name === variant)?.quantity || 0)
+  : Number(p?.quantity || 0)
+const newOrderRef = orderNo => `PAY-${orderNo}-${Date.now()}`
+const fallbackOrderNo = () => `EST-${Date.now().toString(36).toUpperCase()}`
+
+// Cart survives refreshes and closed tabs; prices are re-checked on load.
+const CART_KEY = 'esterea_cart'
+const loadCart = () => { try { const c = JSON.parse(localStorage.getItem(CART_KEY) || '[]'); return Array.isArray(c) ? c.filter(x => x && x.pid && x.qty > 0) : [] } catch { return [] } }
 
 let paystackLoad = null
 function loadPaystack() {
@@ -55,10 +79,12 @@ const Ico = {
 function Card({ p, promo, onOpen, onAdd }) {
   const [done, setDone] = useState(false)
   const isVariable = Array.isArray(p.variants) && p.variants.length > 0
+  const soldOut = isVariable ? p.variants.every(v=>(v.quantity||0)<=0) : (p.quantity||0)<=0
   const add = e => {
     e.stopPropagation()
+    if (soldOut) return
     if (isVariable) { onOpen(); return }   // must pick an option on the detail page
-    onAdd(); setDone(true); setTimeout(()=>setDone(false),1400)
+    if (onAdd()) { setDone(true); setTimeout(()=>setDone(false),1400) }
   }
   const price = promo ? promo.price : p.price
   const hasWholesale = p.wholesale_price > 0 && p.wholesale_min_qty > 0
@@ -67,7 +93,7 @@ function Card({ p, promo, onOpen, onAdd }) {
     <div className="card anim-up" onClick={onOpen} style={{ cursor:'pointer' }}>
       <div className="card-img" style={{ position:'relative', aspectRatio:'1/1', borderRadius:'var(--r-md)', overflow:'hidden', background:'var(--cream)' }}>
         {p.image
-          ? <img src={img(p.image,600)} alt={p.name} loading="lazy" style={{ width:'100%', height:'100%', objectFit:'cover', transition:'transform .5s ease' }} className="card-zoom" />
+          ? <img src={img(p.image,400)} alt={p.name} loading="lazy" decoding="async" style={{ width:'100%', height:'100%', objectFit:'cover', transition:'transform .5s ease' }} className="card-zoom" />
           : <div style={{ width:'100%', height:'100%', display:'flex', alignItems:'center', justifyContent:'center', color:'#ddd', fontSize:34, fontWeight:700 }}>E</div>
         }
         {promo && <span style={{ position:'absolute', top:10, left:10, background:'var(--green)', color:'#fff', fontSize:9, letterSpacing:'.06em', fontWeight:700, padding:'3px 9px', borderRadius:20, textTransform:'uppercase' }}>Sale</span>}
@@ -76,13 +102,13 @@ function Card({ p, promo, onOpen, onAdd }) {
       <div style={{ marginTop:12 }}>
         {p.category && <div style={{ fontSize:10, letterSpacing:'.1em', textTransform:'uppercase', color:'var(--ink-3)', marginBottom:5 }}>{p.category}</div>}
         <div className="clip2" style={{ fontSize:13.5, fontWeight:500, color:'var(--ink)', lineHeight:1.4, marginBottom:8, minHeight:38 }}>{p.name}</div>
-        <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', gap:8 }}>
-          <div style={{ display:'flex', alignItems:'baseline', gap:6, minWidth:0 }}>
+        <div className="card-row">
+          <div style={{ display:'flex', alignItems:'baseline', gap:6, minWidth:0, flexWrap:'wrap' }}>
             <span style={{ fontSize:15, fontWeight:700, whiteSpace:'nowrap' }}>{ghs(price)}</span>
             {promo && <span style={{ fontSize:11, color:'var(--ink-3)', textDecoration:'line-through' }}>{ghs(p.price)}</span>}
           </div>
-          <button onClick={add} className="btn" style={{ padding:'7px 16px', borderRadius:8, fontSize:12, background: done ? 'var(--ink)' : 'var(--green)', color:'#fff', flexShrink:0 }}>
-            {done ? '✓ Added' : isVariable ? 'Options' : 'Add'}
+          <button onClick={add} disabled={soldOut} className="btn card-add" style={{ padding:'7px 16px', borderRadius:8, fontSize:12, background: soldOut ? 'var(--line)' : done ? 'var(--ink)' : 'var(--green)', color: soldOut ? 'var(--ink-3)' : '#fff', flexShrink:0, cursor: soldOut ? 'default' : 'pointer' }}>
+            {soldOut ? 'Sold out' : done ? '✓ Added' : isVariable ? 'Options' : 'Add'}
           </button>
         </div>
         {hasWholesale && <div style={{ fontSize:11, color:'var(--green)', marginTop:7, fontWeight:500 }}>Buy {p.wholesale_min_qty}+ for {ghs(p.wholesale_price)} each</div>}
@@ -104,7 +130,11 @@ const CardSkel = () => (
 
 /* ─── ROOT ─── */
 export default function App() {
-  if (page() === 'admin') return <Admin />
+  if (page() === 'admin') return (
+    <Suspense fallback={<div style={{ minHeight:'100vh', display:'grid', placeItems:'center', color:'#9ca3af', fontSize:13 }}>Loading…</div>}>
+      <Admin />
+    </Suspense>
+  )
   return <Store />
 }
 
@@ -125,7 +155,7 @@ const SVC_ICONS = [
   <svg key="e" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2 7 9h10zM12 8l-6 8h12zM12 14l-7 7h14z"/></svg>,
 ]
 
-function ServicesPage({ services, products = [], go, S }) {
+function ServicesPage({ services, products = [] }) {
   const [booking, setBooking]       = useState(null) // selected service title, or null for general
   const [form, setForm]             = useState({ name:'', phone:'', message:'' })
   const [sending, setSending]       = useState(false)
@@ -336,9 +366,7 @@ function ServicesPage({ services, products = [], go, S }) {
 function DetailPage({ detail, go, S, promo, addCart }) {
   const variants = Array.isArray(detail.variants) ? detail.variants : []
   const hasVariants = variants.length > 0
-  const [sel, setSel] = useState(null) // selected variant object
-  // reset selection when product changes
-  useEffect(()=>{ setSel(null) }, [detail.id])
+  const [sel, setSel] = useState(null) // selected variant object (reset per product via key)
 
   const heroImg = sel?.image || detail.image
   const pr = promo(detail.id)
@@ -349,7 +377,7 @@ function DetailPage({ detail, go, S, promo, addCart }) {
 
   return (
     <div style={{ ...S.page, padding:'32px 20px 60px' }}>
-      <button onClick={()=>go('shop','/shop')} style={{ background:'none', border:'none', cursor:'pointer', display:'flex', alignItems:'center', gap:6, color:'#888', fontSize:12, marginBottom:28 }}>
+      <button onClick={()=>window.history.length>1 ? window.history.back() : go('shop','/shop')} style={{ background:'none', border:'none', cursor:'pointer', display:'flex', alignItems:'center', gap:6, color:'#888', fontSize:12, marginBottom:28 }}>
         {Ico.back} Back
       </button>
       <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit,minmax(280px,1fr))', gap:48, alignItems:'start' }}>
@@ -392,7 +420,7 @@ function DetailPage({ detail, go, S, promo, addCart }) {
           <button onClick={()=>canAdd&&addCart(detail, sel)} disabled={!canAdd} className="btn btn-green" style={{ width:'100%', justifyContent:'center', padding:'15px 0', borderRadius:10, fontSize:13.5, marginBottom:12, opacity:canAdd?1:.5, cursor:canAdd?'pointer':'not-allowed' }}>
             {soldOut ? 'Sold Out' : hasVariants && !sel ? `Select ${detail.variant_label||'an option'}` : variantOut ? 'Out of Stock' : 'Add to Cart'}
           </button>
-          <a href={`https://wa.me/${WA}?text=Hi, I'm interested in: ${detail.name}${sel?' ('+sel.name+')':''}`} target="_blank" rel="noreferrer" className="btn" style={{ width:'100%', justifyContent:'center', padding:'15px 0', borderRadius:10, fontSize:13.5, textDecoration:'none', background:'#fff', border:'1.5px solid var(--line)', color:'var(--ink)' }}>
+          <a href={`https://wa.me/${WA}?text=${encodeURIComponent(`Hi, I'm interested in: ${detail.name}${sel?' ('+sel.name+')':''}\n${window.location.href}`)}`} target="_blank" rel="noreferrer" className="btn" style={{ width:'100%', justifyContent:'center', padding:'15px 0', borderRadius:10, fontSize:13.5, textDecoration:'none', background:'#fff', border:'1.5px solid var(--line)', color:'var(--ink)' }}>
             {Ico.wa} Enquire on WhatsApp
           </a>
         </div>
@@ -402,20 +430,21 @@ function DetailPage({ detail, go, S, promo, addCart }) {
 }
 
 function Store() {
-  const [pg, setPg]         = useState(page)
+  const [route, setRoute]   = useState(readRoute)
+  const pg = route.pg
   const [products, setProducts] = useState([])
   const [promos, setPromos] = useState([])
   const [services, setServices] = useState([])
   const [cats, setCats]     = useState([])
   const [loading, setLoading] = useState(true)
-  const [cart, setCart]     = useState([])
+  const [loadErr, setLoadErr] = useState(false)
+  const [cart, setCart]     = useState(loadCart)
   const [toast, setToast]   = useState('')
   const [q, setQ]           = useState('')
   const [showQ, setShowQ]   = useState(false)
   const [cat, setCat]       = useState('All')
-  const [detail, setDetail] = useState(null)
   const [heroI, setHeroI]   = useState(0)
-  const [recent, setRecent] = useState([])
+  const [recent, setRecent] = useState(() => { try { return JSON.parse(localStorage.getItem('esterea_recent')||'[]') } catch { return [] } })
 
   // Checkout
   const [fulfill, setFulfill]     = useState('delivery')
@@ -432,48 +461,73 @@ function Store() {
   const [tracked, setTracked] = useState(false)
   const [tracking, setTracking] = useState(false)
 
+  const heroes = products.filter(p=>p.image).slice(0,5)
+  const detail = pg==='detail' ? products.find(p=>p.id===route.id) || null : null
+
   useEffect(() => { load() }, [])
   useEffect(() => {
-    try { setRecent(JSON.parse(localStorage.getItem('esterea_recent')||'[]')) } catch {}
-  }, [])
-  useEffect(() => {
-    const heroes = products.filter(p=>p.image)
-    if (!heroes.length) return
+    // Cycle over the slides actually rendered (max 5), not every product
+    // with an image — otherwise most ticks land on a slide that isn't there.
+    if (heroes.length < 2) return
     const t = setInterval(()=>setHeroI(i=>(i+1)%heroes.length), 5000)
     return ()=>clearInterval(t)
-  }, [products.length])
+  }, [heroes.length])
   useEffect(() => {
-    const h = () => { const p=page(); if(p==='admin'){window.location.reload();return}; setPg(p); window.scrollTo(0,0) }
+    const h = () => { const r=readRoute(); if(r.pg==='admin'){window.location.reload();return}; setRoute(r); window.scrollTo(0,0) }
     window.addEventListener('hashchange', h)
     return ()=>window.removeEventListener('hashchange', h)
   }, [])
+  useEffect(() => { try { localStorage.setItem(CART_KEY, JSON.stringify(cart)) } catch { /* private mode */ } }, [cart])
+  useEffect(() => {
+    const t = detail ? detail.name : { shop:'Shop', services:'Interior & Décor Services', cart:'Cart', checkout:'Checkout', track:'Track Order' }[pg]
+    document.title = t ? `${t} · Esterea Home` : 'Esterea Home'
+  }, [pg, detail])
 
   async function load() {
-    const [{ data: p },{ data: pr },{ data: sv }] = await Promise.all([
-      supabase.from('products').select('*').eq('visible',true).order('name'),
-      supabase.from('promos').select('*').gte('end_date', new Date().toISOString()),
-      supabase.from('services').select('*').eq('visible',true).order('sort').then(r=>r, ()=>({data:[]})),
-    ])
-    setProducts(p||[])
-    setPromos(pr||[])
-    setServices(sv||[])
-    setCats(['All', ...new Set((p||[]).map(x=>x.category).filter(Boolean))])
+    try {
+      const [{ data: p, error: pe },{ data: pr },{ data: sv }] = await Promise.all([
+        supabase.from('products').select('*').eq('visible',true).order('name'),
+        supabase.from('promos').select('*').gte('end_date', new Date().toISOString()),
+        supabase.from('services').select('*').eq('visible',true).order('sort').then(r=>r, ()=>({data:[]})),
+      ])
+      if (pe) throw pe
+      // In-stock products first, so the shop never opens on a wall of "Sold out".
+      const out = x => Array.isArray(x.variants) && x.variants.length ? x.variants.every(v=>(v.quantity||0)<=0) : (x.quantity||0)<=0
+      const list = (p || []).slice().sort((a,b)=>out(a)-out(b)), promoList = pr || []
+      setProducts(list)
+      setPromos(promoList)
+      setServices(sv || [])
+      setCats(['All', ...new Set(list.map(x=>x.category).filter(Boolean))])
+      // Re-check the saved cart against today's catalogue: drop what is gone
+      // or sold out, refresh prices, and cap quantities at what is in stock.
+      setCart(c => c.flatMap(line => {
+        const prod = list.find(x=>x.id===line.pid)
+        if (!prod) return []
+        if (line.variant && !variantsOf(prod).some(v=>v.name===line.variant)) return []
+        const max = stockOf(prod, line.variant)
+        if (max <= 0) return []
+        const pro = activePromo(promoList, prod.id)
+        return [{ ...line, base: pro ? Number(pro.price) : Number(prod.price||0), wp: Number(prod.wholesale_price||0), wmin: Number(prod.wholesale_min_qty||0), max, qty: Math.min(line.qty, max) }]
+      }))
+      setLoadErr(false)
+    } catch (e) {
+      console.error('[store] load failed', e)
+      setLoadErr(true)
+    }
     setLoading(false)
   }
 
-  const go = useCallback((p,h)=>{ setPg(p); window.location.hash=h; window.scrollTo(0,0) },[])
+  const go = useCallback((_p,h)=>{ window.location.hash=h; setRoute(readRoute()); window.scrollTo(0,0) },[])
   const openDetail = useCallback(p=>{
-    setDetail(p)
     setRecent(prev=>{
       const next=[p.id,...prev.filter(id=>id!==p.id)].slice(0,8)
-      try { localStorage.setItem('esterea_recent', JSON.stringify(next)) } catch {}
+      try { localStorage.setItem('esterea_recent', JSON.stringify(next)) } catch { /* private mode */ }
       return next
     })
-    go('detail','/detail')
+    go('detail',`/p/${encodeURIComponent(p.id)}`)
   },[go])
-  const toast_ = m=>{ setToast(m); setTimeout(()=>setToast(''),2000) }
-  const promo  = id => promos.find(pr=>pr.product_id===id && new Date(pr.end_date)>new Date())
-  const heroes = products.filter(p=>p.image).slice(0,5)
+  const toast_ = m=>{ setToast(m); setTimeout(()=>setToast(''),2200) }
+  const promo  = id => activePromo(promos, id)
   const recentProducts = recent.map(id=>products.find(p=>p.id===id)).filter(Boolean).slice(0,6)
   const filtered = products.filter(p=>{
     if (q && !p.name.toLowerCase().includes(q.toLowerCase()) && !p.category?.toLowerCase().includes(q.toLowerCase())) return false
@@ -481,21 +535,41 @@ function Store() {
     return true
   })
 
-  const addCart = useCallback((p, variant)=>{
-    const pr=promo(p.id); const price=pr?pr.price:p.price
+  // Returns true if the item went in, false if it is out of stock.
+  const addCart = (p, variant)=>{
     const lineId = variant ? `${p.id}::${variant.name}` : p.id
-    const label = variant ? `${p.name} — ${variant.name}` : p.name
-    const image = variant?.image || p.image
-    setCart(c=>{ const e=c.find(x=>x.id===lineId); if(e) return c.map(x=>x.id===lineId?{...x,qty:x.qty+1}:x); return [...c,{id:lineId,name:label,price,img:image,qty:1}] })
+    const label  = variant ? `${p.name} — ${variant.name}` : p.name
+    const max    = stockOf(p, variant?.name)
+    const inCart = cart.find(x=>x.id===lineId)?.qty || 0
+    if (inCart >= max) { toast_(max > 0 ? `Only ${max} in stock` : 'Sold out'); return false }
+    const pr = promo(p.id)
+    setCart(c=>{
+      if (c.some(x=>x.id===lineId)) return c.map(x=>x.id===lineId?{...x,qty:Math.min(x.qty+1,max),max}:x)
+      return [...c,{ id:lineId, pid:p.id, variant:variant?.name||null, name:label, img:variant?.image||p.image,
+        base: pr ? Number(pr.price) : Number(p.price||0), wp:Number(p.wholesale_price||0), wmin:Number(p.wholesale_min_qty||0), max, qty:1 }]
+    })
     toast_(label.slice(0,34)+' added')
-  },[promos])
-  const updQty = (id,d)=>setCart(c=>c.map(x=>x.id===id?{...x,qty:Math.max(1,x.qty+d)}:x))
+    return true
+  }
+  const updQty = (id,d)=>{
+    const line = cart.find(x=>x.id===id)
+    if (d>0 && line && line.qty>=line.max) { toast_(`Only ${line.max} in stock`); return }
+    setCart(c=>c.map(x=>x.id===id?{...x,qty:Math.max(1,Math.min(x.qty+d,x.max||Infinity))}:x))
+  }
   const remCart = id=>setCart(c=>c.filter(x=>x.id!==id))
+
+  // Wholesale applies once the cart holds the product's minimum, across all
+  // its variants — the same rule the database uses when it prices the order.
+  const qtyByProduct = cart.reduce((m,c)=>(m[c.pid]=(m[c.pid]||0)+c.qty, m), {})
+  const unitPrice = c => (c.wp>0 && c.wmin>0 && qtyByProduct[c.pid]>=c.wmin) ? Math.min(c.base, c.wp) : c.base
   const cc = cart.reduce((a,c)=>a+c.qty,0)
-  const ct = cart.reduce((a,c)=>a+c.price*c.qty,0)
+  const ct = cart.reduce((a,c)=>a+unitPrice(c)*c.qty,0)
+  const nextWholesale = cart.find(c=>c.wp>0 && c.wmin>0 && c.wp<c.base && qtyByProduct[c.pid]<c.wmin)
+
+  const checkoutReady = name.trim() && validPh(phone) && (fulfill==='pickup' || addr.trim()) && cart.length>0
 
   async function checkout() {
-    if (!name.trim()||!phone.trim()||(fulfill==='delivery'&&!addr.trim())) return
+    if (!checkoutReady) return
     setSubmitting(true)
     try {
       await loadPaystack()
@@ -503,18 +577,29 @@ function Store() {
       // TypeError before the insert and kills checkout. Guard with try/catch.
       let no = null
       try { ({ data: no } = await supabase.rpc('generate_wa_order_no')) } catch { no = null }
-      const orderNo = no||`EST-${Date.now().toString(36).toUpperCase()}`
-      const items = cart.map(c=>({name:c.name,qty:c.qty,price:c.price}))
-      const ref   = `PAY-${orderNo}-${Date.now()}`
-      const total = ct
-      const {error:insErr} = await supabase.from('whatsapp_orders').insert({ order_no:orderNo, date:new Date().toISOString(), customer_name:name.trim(), customer_phone:fmtPh(phone.trim()), items, subtotal:total, delivery_fee:0, total, address:fulfill==='pickup'?'PICKUP':addr.trim(), notes:notes.trim(), status:'Pending', paystack_ref:ref, created_at:new Date().toISOString() })
+      const orderNo = no || fallbackOrderNo()
+      const ref   = newOrderRef(orderNo)
+      const ph    = fmtPh(phone)
+      const items = cart.map(c=>({ id:c.pid, variant:c.variant||null, name:c.name, qty:c.qty, price:unitPrice(c) }))
+      const now   = new Date().toISOString()
+      // The database reprices the order from the catalogue (ORDERS_PATCH.sql),
+      // so charge what it saved, never what this browser computed.
+      const { data: saved, error: insErr } = await supabase.from('whatsapp_orders')
+        .insert({ order_no:orderNo, date:now, customer_name:name.trim(), customer_phone:ph, items, subtotal:ct, delivery_fee:0, total:ct, address:fulfill==='pickup'?'PICKUP':addr.trim(), notes:notes.trim(), status:'Pending', paystack_ref:ref, created_at:now })
+        .select('total').single()
       // Never open Paystack on a failed insert — charging with no saved order is worse than not charging.
-      if (insErr) throw new Error(`Could not save your order: ${insErr.message}`)
+      if (insErr) throw new Error(insErr.message.startsWith('Only ') || insErr.message.includes('no longer') || insErr.message.includes('refresh') ? insErr.message : `Could not save your order: ${insErr.message}`)
+      const total = Number(saved?.total ?? ct)
+      if (Math.abs(total - ct) > 0.005) {
+        load()   // pull fresh prices so the cart shows what will be charged
+        throw new Error(`Prices have changed — your total is now ${ghs(total)}. Please review your cart.`)
+      }
       new window.PaystackPop().newTransaction({
-        key:PAYSTACK_KEY, email:fmtPh(phone.trim())+'@estereahome.com', amount:Math.round(total*100),
+        key:PAYSTACK_KEY, email:ph+'@estereahome.com', amount:Math.round(total*100),
         currency:'GHS', reference:ref, channels:['mobile_money'], metadata:{order_no:orderNo},
-        onSuccess: async resp=>{
-          const {error:updErr} = await supabase.from('whatsapp_orders').update({status:'Paid',paystack_ref:resp.reference,paid_at:new Date().toISOString()}).eq('order_no',orderNo)
+        onSuccess: async ()=>{
+          // Optimistic: the Paystack webhook is what marks it verified and takes stock.
+          const {error:updErr} = await supabase.from('whatsapp_orders').update({status:'Paid',paid_at:new Date().toISOString()}).eq('order_no',orderNo).eq('status','Pending')
           if (updErr) console.error('[checkout] paid but order not updated', orderNo, updErr)
           setOrderResult({orderNo,total,fulfill}); setCart([]); setName(''); setPhone(''); setAddr(''); setNotes('')
           go('success','/success'); setSubmitting(false)
@@ -522,14 +607,17 @@ function Store() {
         onCancel:()=>setSubmitting(false),
         onError: err=>{ console.error('[checkout] paystack', err); setSubmitting(false); toast_(String(err?.message||'Payment could not start. Try again.').slice(0,90)) },
       })
-    } catch(e){ console.error('[checkout]', e); setSubmitting(false); toast_(String(e?.message||'Something went wrong. Try again.').slice(0,90)) }
+    } catch(e){ console.error('[checkout]', e); setSubmitting(false); toast_(String(e?.message||'Something went wrong. Try again.').slice(0,120)) }
   }
 
   async function track() {
-    if(!tPhone.trim()) return; setTracking(true)
-    const {data}=await supabase.from('whatsapp_orders').select('*').eq('customer_phone',fmtPh(tPhone.trim())).order('date',{ascending:false}).limit(10)
+    const ph = fmtPh(tPhone)
+    if(!ph) return; setTracking(true)
+    // '+233…' covers orders saved before phone numbers were normalised.
+    const {data}=await supabase.from('whatsapp_orders').select('id,order_no,total,status,items,date,created_at').in('customer_phone',[ph,'+'+ph]).order('date',{ascending:false}).limit(10)
     setTOrders(data||[]); setTracked(true); setTracking(false)
   }
+  const itemsOf = o => { try { return typeof o.items==='string' ? JSON.parse(o.items) : (o.items||[]) } catch { return [] } }
 
   const statusBadge = s => {
     if (s==='Paid'||s==='Completed') return 'tag tag-green'
@@ -545,7 +633,7 @@ function Store() {
   }
 
   return (
-    <div style={{ minHeight:'100vh', background:'#fff', fontFamily:'var(--sans)', paddingBottom: 72 }}>
+    <div className="store-root" style={{ minHeight:'100vh', background:'#fff', fontFamily:'var(--sans)' }}>
 
       {/* Toast */}
       {toast && (
@@ -567,10 +655,10 @@ function Store() {
             ))}
           </div>
           <div style={{ display:'flex', alignItems:'center', gap:4 }}>
-            <button onClick={()=>{setShowQ(s=>!s);if(pg!=='shop')go('shop','/shop')}} style={{ background:'none', border:'none', cursor:'pointer', width:40, height:40, display:'flex', alignItems:'center', justifyContent:'center', color:'#888' }}>
+            <button aria-label={showQ ? 'Close search' : 'Search'} onClick={()=>{setShowQ(s=>!s);if(pg!=='shop')go('shop','/shop')}} style={{ background:'none', border:'none', cursor:'pointer', width:40, height:40, display:'flex', alignItems:'center', justifyContent:'center', color:'#888' }}>
               {showQ ? Ico.x : Ico.search}
             </button>
-            <button onClick={()=>go('cart','/cart')} style={{ background:'none', border:'none', cursor:'pointer', width:40, height:40, display:'flex', alignItems:'center', justifyContent:'center', color:'#888', position:'relative' }}>
+            <button aria-label={`Cart, ${cc} item${cc===1?'':'s'}`} onClick={()=>go('cart','/cart')} style={{ background:'none', border:'none', cursor:'pointer', width:40, height:40, display:'flex', alignItems:'center', justifyContent:'center', color:'#888', position:'relative' }}>
               {Ico.cart}
               {cc>0 && <span style={{ position:'absolute', top:6, right:6, width:16, height:16, background:'#111', color:'#fff', borderRadius:'50%', fontSize:9, fontWeight:700, display:'flex', alignItems:'center', justifyContent:'center' }}>{cc}</span>}
             </button>
@@ -578,7 +666,7 @@ function Store() {
         </div>
         {showQ && (
           <div className="anim-fade" style={{ ...S.page, paddingBottom:12 }}>
-            <input autoFocus value={q} onChange={e=>setQ(e.target.value)} placeholder="Search products…" style={{ width:'100%', height:40, padding:'0 12px', borderRadius:2, fontSize:13 }} />
+            <input autoFocus type="search" aria-label="Search products" value={q} onChange={e=>setQ(e.target.value)} placeholder="Search products…" style={{ width:'100%', height:40, padding:'0 12px', borderRadius:2, fontSize:13 }} />
           </div>
         )}
       </nav>
@@ -591,7 +679,8 @@ function Store() {
         <div style={{ position:'relative', height:'min(72vh,560px)', background:'#111', overflow:'hidden' }}>
           {heroes.map((p,i)=>(
             <div key={p.id} style={{ position:'absolute', inset:0, opacity:i===heroI?1:0, transition:'opacity 1s ease' }}>
-              <img src={img(p.image,1600)} alt="" style={{ width:'100%', height:'100%', objectFit:'cover', filter:'brightness(.5)' }} />
+              <img src={img(p.image,1600)} srcSet={`${img(p.image,800)} 800w, ${img(p.image,1200)} 1200w, ${img(p.image,1600)} 1600w`} sizes="100vw"
+                loading={i===0?'eager':'lazy'} fetchPriority={i===0?'high':'auto'} decoding="async" alt="" style={{ width:'100%', height:'100%', objectFit:'cover', filter:'brightness(.5)' }} />
             </div>
           ))}
           {!heroes.length && <div style={{ position:'absolute', inset:0, background:'linear-gradient(135deg, #1a2e22 0%, #0f1a14 50%, #1a1a1a 100%)' }} />}
@@ -619,7 +708,7 @@ function Store() {
             {heroes.length>1 && (
               <div style={{ display:'flex', gap:7, marginTop:34, position:'absolute', bottom:28, left:20 }}>
                 {heroes.map((_,i)=>(
-                  <button key={i} onClick={()=>setHeroI(i)} style={{ border:'none', cursor:'pointer', background: i===heroI?'#fff':'rgba(255,255,255,.4)', width: i===heroI?24:8, height:8, borderRadius:4, padding:0, transition:'all .4s ease' }} />
+                  <button key={i} aria-label={`Slide ${i+1}`} onClick={()=>setHeroI(i)} style={{ border:'none', cursor:'pointer', background: i===heroI?'#fff':'rgba(255,255,255,.4)', width: i===heroI?24:8, height:8, borderRadius:4, padding:0, transition:'all .4s ease' }} />
                 ))}
               </div>
             )}
@@ -665,14 +754,18 @@ function Store() {
             {products.length>10 && <button onClick={()=>go('shop','/shop')} style={{ background:'none', border:'none', cursor:'pointer', fontSize:12.5, color:'var(--green)', fontWeight:600 }}>View all →</button>}
           </div>
           {loading
-            ? <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fill,minmax(200px,1fr))', gap:'28px 22px' }}>{[...Array(10)].map((_,i)=><CardSkel key={i}/>)}</div>
+            ? <div className="pgrid">{[...Array(10)].map((_,i)=><CardSkel key={i}/>)}</div>
+            : loadErr
+              ? <div style={{ textAlign:'center', padding:'60px 20px', color:'var(--ink-2)', fontSize:14 }}>
+                  We couldn&apos;t load the shop. <button onClick={()=>{ setLoading(true); load() }} style={{ background:'none', border:'none', color:'var(--green)', fontWeight:700, cursor:'pointer', fontSize:14 }}>Try again</button>
+                </div>
             : products.length===0
               ? <div style={{ textAlign:'center', padding:'60px 20px', color:'var(--ink-3)' }}>
                   <div style={{ fontSize:40, marginBottom:12 }}>🛍️</div>
                   <div style={{ fontSize:15, fontWeight:600, color:'var(--ink-2)', marginBottom:6 }}>No products yet</div>
                   <div style={{ fontSize:13 }}>Check back soon — we're stocking up.</div>
                 </div>
-              : <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fill,minmax(200px,1fr))', gap:'28px 22px' }}>
+              : <div className="pgrid">
                 {products.slice(0,10).map((p,i)=><div key={p.id} className={`d${Math.min(i+1,4)}`}><Card p={p} promo={promo(p.id)} onOpen={()=>openDetail(p)} onAdd={()=>addCart(p)}/></div>)}
               </div>
           }
@@ -730,10 +823,14 @@ function Store() {
             </div>
           )}
           {loading
-            ? <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fill,minmax(200px,1fr))', gap:'28px 22px' }}>{[...Array(8)].map((_,i)=><CardSkel key={i}/>)}</div>
+            ? <div className="pgrid">{[...Array(8)].map((_,i)=><CardSkel key={i}/>)}</div>
+            : loadErr
+              ? <div style={{ padding:'80px 0', textAlign:'center', color:'var(--ink-2)', fontSize:14 }}>
+                  We couldn&apos;t load the shop. <button onClick={()=>{ setLoading(true); load() }} style={{ background:'none', border:'none', color:'var(--green)', fontWeight:700, cursor:'pointer', fontSize:14 }}>Try again</button>
+                </div>
             : filtered.length===0
-              ? <div style={{ padding:'80px 0', textAlign:'center', color:'#bbb', fontSize:14 }}>No products found.</div>
-              : <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fill,minmax(200px,1fr))', gap:'28px 22px' }}>
+              ? <div style={{ padding:'80px 0', textAlign:'center', color:'#bbb', fontSize:14 }}>No products found{q ? ` for “${q}”` : ''}.</div>
+              : <div className="pgrid">
                   {filtered.map((p,i)=><div key={p.id} className={`d${Math.min(i%4+1,4)}`}><Card p={p} promo={promo(p.id)} onOpen={()=>openDetail(p)} onAdd={()=>addCart(p)}/></div>)}
                 </div>
           }
@@ -742,12 +839,21 @@ function Store() {
 
       {/* ══════ SERVICES ══════ */}
       {pg==='services' && (
-        <ServicesPage services={services} products={products} go={go} S={S} />
+        <ServicesPage services={services} products={products} />
       )}
 
       {/* ══════ DETAIL ══════ */}
-      {pg==='detail' && detail && (
-        <DetailPage detail={detail} go={go} S={S} promo={promo} addCart={addCart} />
+      {pg==='detail' && (
+        detail
+          ? <DetailPage key={detail.id} detail={detail} go={go} S={S} promo={promo} addCart={addCart} />
+          : <div style={{ ...S.narrow, padding:'80px 20px', textAlign:'center' }}>
+              {loading
+                ? <div className="skel" style={{ height:320, borderRadius:'var(--r-lg)' }} />
+                : <>
+                    <p style={{ color:'var(--ink-2)', fontSize:14, marginBottom:20 }}>This product is no longer available.</p>
+                    <button onClick={()=>go('shop','/shop')} className="btn btn-dark" style={{ padding:'11px 24px', borderRadius:10 }}>Browse the shop</button>
+                  </>}
+            </div>
       )}
 
       {/* ══════ CART ══════ */}
@@ -771,17 +877,25 @@ function Store() {
                       </div>
                       <div style={{ flex:1, minWidth:0 }}>
                         <div style={{ fontSize:13, fontWeight:500, marginBottom:2 }} className="clip1">{c.name}</div>
-                        <div style={{ fontSize:12, color:'#888' }}>{ghs(c.price)}</div>
+                        <div style={{ fontSize:12, color:'#888' }}>
+                          {ghs(unitPrice(c))}
+                          {unitPrice(c) < c.base && <span style={{ color:'var(--green)', fontWeight:600 }}> · wholesale</span>}
+                        </div>
                       </div>
                       <div style={{ display:'flex', alignItems:'center', gap:8 }}>
-                        <button onClick={()=>updQty(c.id,-1)} style={{ width:28, height:28, background:'#f5f5f3', border:'none', cursor:'pointer', display:'flex', alignItems:'center', justifyContent:'center', borderRadius:2 }}>{Ico.minus}</button>
+                        <button onClick={()=>updQty(c.id,-1)} aria-label="Decrease quantity" style={{ width:36, height:36, background:'#f5f5f3', border:'none', cursor:'pointer', display:'flex', alignItems:'center', justifyContent:'center', borderRadius:2 }}>{Ico.minus}</button>
                         <span style={{ fontSize:13, fontWeight:500, width:20, textAlign:'center' }}>{c.qty}</span>
-                        <button onClick={()=>updQty(c.id,1)} style={{ width:28, height:28, background:'#f5f5f3', border:'none', cursor:'pointer', display:'flex', alignItems:'center', justifyContent:'center', borderRadius:2 }}>{Ico.plus}</button>
-                        <button onClick={()=>remCart(c.id)} style={{ width:28, height:28, background:'none', border:'none', cursor:'pointer', color:'#ccc', marginLeft:4 }}>{Ico.x}</button>
+                        <button onClick={()=>updQty(c.id,1)} disabled={c.qty>=c.max} aria-label="Increase quantity" style={{ width:36, height:36, background:'#f5f5f3', border:'none', cursor:c.qty>=c.max?'default':'pointer', opacity:c.qty>=c.max?.4:1, display:'flex', alignItems:'center', justifyContent:'center', borderRadius:2 }}>{Ico.plus}</button>
+                        <button onClick={()=>remCart(c.id)} aria-label={`Remove ${c.name}`} style={{ width:36, height:36, background:'none', border:'none', cursor:'pointer', color:'#ccc', marginLeft:4 }}>{Ico.x}</button>
                       </div>
                     </div>
                   ))}
                 </div>
+                {nextWholesale && (
+                  <div style={{ fontSize:12, color:'var(--green)', background:'var(--green-bg)', padding:'9px 12px', borderRadius:8, marginBottom:14 }}>
+                    Add {nextWholesale.wmin - qtyByProduct[nextWholesale.pid]} more {nextWholesale.name.split(' — ')[0]} to pay {ghs(nextWholesale.wp)} each.
+                  </div>
+                )}
                 <div style={{ display:'flex', justifyContent:'space-between', fontSize:16, fontWeight:500, marginBottom:24, paddingTop:4 }}>
                   <span>Total</span><span>{ghs(ct)}</span>
                 </div>
@@ -805,21 +919,21 @@ function Store() {
             ))}
           </div>
 
-          <div style={{ display:'flex', flexDirection:'column', gap:10, marginBottom:20 }}>
-            {[{val:name,set:setName,ph:'Full name',type:'text'},{val:phone,set:setPhone,ph:'Phone (MoMo number)',type:'tel'}].map(f=>(
-              <input key={f.ph} type={f.type} value={f.val} onChange={e=>f.set(e.target.value)} placeholder={f.ph} style={{ width:'100%', height:44, padding:'0 14px', borderRadius:2 }} />
-            ))}
+          <div style={{ display:'flex', flexDirection:'column', gap:14, marginBottom:20 }}>
+            <label className="ck-label">Full name<input className="ck-input" type="text" autoComplete="name" value={name} onChange={e=>setName(e.target.value)} placeholder="e.g. Ama Mensah" /></label>
+            <label className="ck-label">Mobile Money number<input className="ck-input" type="tel" autoComplete="tel" inputMode="tel" value={phone} onChange={e=>setPhone(e.target.value)} placeholder="024 000 0000" /></label>
+            {phone.trim() && !validPh(phone) && <div style={{ fontSize:11.5, color:'#b45309', marginTop:-4 }}>Enter a 10-digit Ghana number, e.g. 024 000 0000.</div>}
             {fulfill==='delivery'
-              ? <textarea value={addr} onChange={e=>setAddr(e.target.value)} placeholder="Delivery address" style={{ width:'100%', height:72, padding:'12px 14px', resize:'none', borderRadius:2 }} />
+              ? <label className="ck-label">Delivery address<textarea className="ck-input" autoComplete="street-address" value={addr} onChange={e=>setAddr(e.target.value)} placeholder="Area, street, landmark" style={{ height:80, padding:'12px 14px', resize:'none' }} /></label>
               : <div style={{ background:'#f5f5f3', padding:12, fontSize:12, color:'#666', borderRadius:2 }}>📍 Pickup at Accra, Ghana</div>
             }
-            <input value={notes} onChange={e=>setNotes(e.target.value)} placeholder="Notes (optional)" style={{ width:'100%', height:44, padding:'0 14px', borderRadius:2 }} />
+            <label className="ck-label"><span>Notes <span style={{ fontWeight:400, color:'var(--ink-3)' }}>(optional)</span></span><input className="ck-input" value={notes} onChange={e=>setNotes(e.target.value)} placeholder="Delivery time, gate colour…" /></label>
           </div>
 
           <div style={{ borderTop:'1px solid #e2e2e2', paddingTop:16, marginBottom:20 }}>
             {cart.map(c=>(
               <div key={c.id} style={{ display:'flex', justifyContent:'space-between', fontSize:12, padding:'4px 0', color:'#666' }}>
-                <span>{c.qty}× {c.name}</span><span style={{ fontWeight:500 }}>{ghs(c.price*c.qty)}</span>
+                <span>{c.qty}× {c.name}</span><span style={{ fontWeight:500 }}>{ghs(unitPrice(c)*c.qty)}</span>
               </div>
             ))}
             <div style={{ display:'flex', justifyContent:'space-between', fontWeight:500, fontSize:14, borderTop:'1px solid #e2e2e2', marginTop:10, paddingTop:10 }}>
@@ -827,10 +941,15 @@ function Store() {
             </div>
           </div>
 
-          <button onClick={checkout} disabled={!name.trim()||!phone.trim()||(fulfill==='delivery'&&!addr.trim())||submitting} className="btn btn-dark" style={{ width:'100%', justifyContent:'center', padding:'14px 0', borderRadius:10, fontSize:13, letterSpacing:'.04em', opacity:(!name.trim()||!phone.trim()||(fulfill==='delivery'&&!addr.trim())||submitting)?0.4:1 }}>
+          <button onClick={checkout} disabled={!checkoutReady||submitting} className="btn btn-dark" style={{ width:'100%', justifyContent:'center', padding:'14px 0', borderRadius:10, fontSize:13, letterSpacing:'.04em', opacity:(!checkoutReady||submitting)?0.4:1 }}>
             {submitting ? 'Processing…' : `Pay ${ghs(ct)} · MoMo`}
           </button>
-          <p style={{ textAlign:'center', fontSize:11, color:'#ccc', marginTop:10 }}>Secured by Paystack</p>
+          {!checkoutReady && cart.length>0 && !submitting && (
+            <p style={{ textAlign:'center', fontSize:12, color:'var(--ink-2)', marginTop:10 }}>
+              {!name.trim() ? 'Add your name to continue' : !validPh(phone) ? 'Add a valid MoMo number to continue' : 'Add a delivery address to continue'}
+            </p>
+          )}
+          <p style={{ textAlign:'center', fontSize:11, color:'#aaa', marginTop:8 }}>Secured by Paystack · Mobile Money</p>
         </div>
       )}
 
@@ -860,7 +979,7 @@ function Store() {
           <h1 style={{ fontSize:24, fontWeight:800, letterSpacing:'-.02em', marginBottom:8 }}>Track Order</h1>
           <p style={{ fontSize:13, color:'#888', marginBottom:28 }}>Enter your phone number to view your orders.</p>
           <div style={{ display:'flex', gap:8, marginBottom:32 }}>
-            <input type="tel" value={tPhone} onChange={e=>setTPhone(e.target.value)} onKeyDown={e=>e.key==='Enter'&&track()} placeholder="024 000 0000" style={{ flex:1, height:44, padding:'0 14px', borderRadius:2 }} />
+            <input type="tel" inputMode="tel" aria-label="Phone number" value={tPhone} onChange={e=>setTPhone(e.target.value)} onKeyDown={e=>e.key==='Enter'&&track()} placeholder="024 000 0000" style={{ flex:1, height:44, padding:'0 14px', borderRadius:2 }} />
             <button onClick={track} disabled={tracking} className="btn btn-dark" style={{ padding:'0 20px', borderRadius:2, flexShrink:0 }}>
               {tracking ? '…' : 'Search'}
             </button>
@@ -876,7 +995,7 @@ function Store() {
                   </div>
                   <span className={statusBadge(o.status)}>{o.status}</span>
                 </div>
-                {o.items && <p style={{ fontSize:11, color:'#888' }}>{(typeof o.items==='string'?JSON.parse(o.items):o.items).map(i=>`${i.qty}× ${i.name}`).join(' · ')}</p>}
+                {itemsOf(o).length>0 && <p style={{ fontSize:11, color:'#888' }}>{itemsOf(o).map(i=>`${i.qty}× ${i.name}`).join(' · ')}</p>}
                 <div style={{ fontSize:11, color:'#bbb', marginTop:4 }}>{new Date(o.date||o.created_at).toLocaleString('en-GH')}</div>
               </div>
             ))}
@@ -885,7 +1004,7 @@ function Store() {
       )}
 
       {/* ══════ FOOTER ══════ */}
-      <footer style={{ background:'#111', color:'rgba(255,255,255,.5)', marginTop:40 }}>
+      <footer className="store-foot" style={{ background:'#111', color:'rgba(255,255,255,.5)', marginTop:40 }}>
         <div style={{ ...S.page, display:'grid', gridTemplateColumns:'repeat(auto-fit,minmax(180px,1fr))', gap:32, padding:'40px 20px 28px' }}>
           <div>
             <div style={{ fontSize:17, fontWeight:800, color:'#fff', marginBottom:10, letterSpacing:'-.01em' }}>Esterea Home</div>
@@ -909,7 +1028,7 @@ function Store() {
       </footer>
 
       {/* ══════ BOTTOM NAV (mobile) ══════ */}
-      <nav style={{ position:'fixed', bottom:0, left:0, right:0, background:'rgba(255,255,255,.97)', borderTop:'1px solid #e2e2e2', zIndex:50, display:'flex', justifyContent:'space-around', padding:'0 0 env(safe-area-inset-bottom)', height:58 }}>
+      <nav className="mob-nav" style={{ position:'fixed', bottom:0, left:0, right:0, background:'rgba(255,255,255,.97)', borderTop:'1px solid #e2e2e2', zIndex:50, display:'flex', justifyContent:'space-around', padding:'0 0 env(safe-area-inset-bottom)', height:58 }}>
         {[['Home','home','/',Ico.home],['Shop','shop','/shop',Ico.grid],['Cart','cart','/cart',Ico.cart],['Track','track','/track',Ico.pin]].map(([l,p,h,ic])=>(
           <button key={p} onClick={()=>go(p,h)} style={{ flex:1, background:'none', border:'none', cursor:'pointer', display:'flex', flexDirection:'column', alignItems:'center', justifyContent:'center', gap:3, color:pg===p?'var(--green)':'#bbb', transition:'color .15s', position:'relative' }}>
             <span style={{ position:'relative' }}>

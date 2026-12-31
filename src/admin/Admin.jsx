@@ -3,7 +3,10 @@ import './admin.css'
 import { NAV } from './nav'
 import Icon from './ui/Icon'
 import { useToastHost } from './lib/hooks'
-import { login, loadSession, saveSession, clearSession, canAccess, landingPage, FULL_ACCESS_ROLES } from './lib/auth'
+import { supabase } from './lib/supabase'
+import { login, loadSession, saveSession, clearSession, canAccess, landingPage } from './lib/auth'
+import { registerServiceWorker } from './lib/install'
+import { InstallBanner, InstallButton } from './ui/Install'
 
 import Dashboard from './pages/Dashboard'
 import POS from './pages/POS'
@@ -26,6 +29,16 @@ const PAGES = {
   products: Products, promos: Promos, restock: Restock, stock: StockAdjust,
   services: Services, bookings: Bookings,
   customers: Customers, expenses: Expenses, reports: Reports, staff: Staff,
+}
+
+/* ─── Live counts for nav badges: what is waiting on someone ─── */
+async function loadBadges() {
+  const count = q => q.then(r => r.count || 0, () => 0)
+  const [invoices, bookings] = await Promise.all([
+    count(supabase.from('whatsapp_orders').select('id', { count: 'exact', head: true }).eq('status', 'Paid')),
+    count(supabase.from('service_bookings').select('id', { count: 'exact', head: true }).eq('status', 'New')),
+  ])
+  return { invoices, bookings }
 }
 
 /* ─── Toasts ─── */
@@ -53,13 +66,14 @@ function Auth({ onOk }) {
   }
   return (
     <div className="admin" style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', background: 'var(--page)' }}>
-      <form onSubmit={submit} style={{ width: 340, background: '#fff', border: '1px solid var(--line)', borderRadius: 18, padding: '36px 30px', boxShadow: '0 10px 40px rgba(15,23,41,.08)' }}>
+      <form onSubmit={submit} style={{ width: '100%', maxWidth: 340, margin: '0 16px', background: '#fff', border: '1px solid var(--line)', borderRadius: 18, padding: '36px 30px', boxShadow: '0 10px 40px rgba(15,23,41,.08)' }}>
         <div style={{ width: 52, height: 52, borderRadius: 14, background: 'var(--dark)', color: '#fff', display: 'grid', placeItems: 'center', fontWeight: 800, fontSize: 24, margin: '0 auto 18px' }}>E</div>
         <h1 style={{ textAlign: 'center', fontSize: 18, fontWeight: 800, marginBottom: 4 }}>Esterea Admin</h1>
         <p style={{ textAlign: 'center', fontSize: 12.5, color: 'var(--ink-3)', marginBottom: 22 }}>Enter admin password or your staff PIN</p>
         <input className="input" type="password" autoFocus value={cred} onChange={e => { setCred(e.target.value); setErr('') }} placeholder="Password or PIN" style={{ marginBottom: 12 }} />
         {err && <p style={{ fontSize: 12, color: 'var(--bad)', marginBottom: 12 }}>{err}</p>}
         <button className="btn btn--dark" style={{ width: '100%' }} type="submit" disabled={busy}>{busy ? 'Checking…' : 'Sign In'}</button>
+        <InstallButton className="btn btn--line auth__install" />
       </form>
     </div>
   )
@@ -69,6 +83,18 @@ export default function Admin() {
   const [session, setSession] = useState(() => loadSession())
   const [tab, setTab] = useState(() => landingPage(loadSession()))
   const [drawer, setDrawer] = useState(false)
+  const [badges, setBadges] = useState({})
+
+  useEffect(() => { registerServiceWorker() }, [])
+
+  // Refresh on sign-in and on every page change, so a fulfilled order or a
+  // handled booking clears its badge as soon as you move on.
+  useEffect(() => {
+    if (!session) return
+    let live = true
+    loadBadges().then(b => { if (live) setBadges(b) })
+    return () => { live = false }
+  }, [session, tab])
 
   const onOk = s => { saveSession(s); setSession(s); setTab(landingPage(s)) }
   const logout = () => { clearSession(); setSession(null) }
@@ -76,7 +102,6 @@ export default function Admin() {
 
   if (!session) return <Auth onOk={onOk} />
 
-  const isFull = FULL_ACCESS_ROLES.includes(session.role)
   // nav filtered by what this session can access
   const navSections = NAV
     .map(sec => ({ ...sec, items: sec.items.filter(it => canAccess(session, it.id)) }))
@@ -86,6 +111,8 @@ export default function Admin() {
   // guard: if current tab isn't allowed, bounce to landing
   const allowedTab = canAccess(session, tab) ? tab : landingPage(session)
   const Page = PAGES[allowedTab] || POS
+  const current = navFlat.find(it => it.id === allowedTab)
+  const pending = Object.values(badges).some(n => n > 0)
 
   return (
     <div className="admin">
@@ -96,9 +123,9 @@ export default function Admin() {
           <div className="rail__logo" onClick={() => setDrawer(true)}>E</div>
           <div className="rail__icons">
             {navFlat.map(it => (
-              <button key={it.id} className={`rail__btn${allowedTab === it.id ? ' rail__btn--on' : ''}`} onClick={() => nav(it.id)} title={it.label}>
+              <button key={it.id} className={`rail__btn${allowedTab === it.id ? ' rail__btn--on' : ''}`} onClick={() => nav(it.id)} title={badges[it.id] > 0 ? `${it.label} (${badges[it.id]})` : it.label} aria-label={it.label}>
                 <Icon name={it.icon} size={20} />
-                {it.badge && <span className="rail__dot" />}
+                {badges[it.id] > 0 && <span className="rail__dot" />}
               </button>
             ))}
           </div>
@@ -108,6 +135,17 @@ export default function Admin() {
             <button className="rail__btn" onClick={logout} title="Sign out"><Icon name="out" size={20} /></button>
           </div>
         </nav>
+
+        {/* Top bar (phones only — replaces the rail) */}
+        <header className="topbar">
+          <button className="topbar__btn" onClick={() => setDrawer(true)} aria-label="Open menu">
+            <Icon name="menu" size={22} />
+            {pending && <span className="rail__dot" />}
+          </button>
+          <div className="topbar__logo">E</div>
+          <div className="topbar__title">Esterea <span style={{ color: 'var(--ink-3)', fontWeight: 500 }}>· {current?.label || 'Admin'}</span></div>
+          <div className="rail__avatar" title={session.name}>{(session.name || 'A')[0].toUpperCase()}</div>
+        </header>
 
         {/* Drawer */}
         {drawer && (
@@ -128,13 +166,14 @@ export default function Admin() {
                     {sec.items.map(it => (
                       <button key={it.id} className={`drawer__item${allowedTab === it.id ? ' drawer__item--on' : ''}`} onClick={() => nav(it.id)}>
                         <Icon name={it.icon} size={18} />{it.label}
-                        {it.badge && <span className="drawer__badge">!</span>}
+                        {badges[it.id] > 0 && <span className="drawer__badge">{badges[it.id]}</span>}
                       </button>
                     ))}
                   </div>
                 ))}
               </div>
               <div className="drawer__foot">
+                <InstallButton />
                 <a className="drawer__footbtn" href="/" target="_blank" rel="noreferrer"><Icon name="store" size={17} /> View Store</a>
                 <button className="drawer__footbtn" onClick={logout}><Icon name="out" size={17} /> Sign out</button>
               </div>
@@ -145,6 +184,7 @@ export default function Admin() {
         {/* Content */}
         <main className="main">
           <div className="content" key={allowedTab}>
+            <InstallBanner />
             <Page onNav={nav} session={session} />
           </div>
         </main>

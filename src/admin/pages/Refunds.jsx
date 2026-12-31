@@ -32,7 +32,7 @@ export default function Refunds({ session }) {
       <Panel>
         {loading ? <Spinner /> : (
           <Table columns={[{ label: 'Date' }, { label: 'Reference' }, { label: 'Method' }, { label: 'Reason' }, { label: 'Amount' }]} rows={list}
-            empty={<Empty icon="refund" title="No refunds yet" sub="Run the SUPABASE_SETUP.sql if this section is unexpectedly empty." />}
+            empty={<Empty icon="refund" title="No refunds yet" sub="Run DATABASE_SETUP.sql if this section is unexpectedly empty." />}
             renderRow={r => (
               <tr key={r.id}>
                 <td className="cell-dim">{fmtDate(r.date)}</td>

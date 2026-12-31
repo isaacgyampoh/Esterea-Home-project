@@ -141,3 +141,23 @@ body { font-family: var(--sans); background: var(--bg); color: var(--ink); -webk
 textarea.svc-in2 { height: auto; padding: 14px 16px; resize: vertical; line-height: 1.65; }
 select.svc-in2 { appearance: none; -webkit-appearance: none; cursor: pointer; }
 .svc-submit { width: 100%; justify-content: center; padding: 16px 10px 16px 22px; }
+
+/* ─── storefront responsive layer ─── */
+.pgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 28px 22px; }
+.card-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.store-root { padding-bottom: calc(64px + env(safe-area-inset-bottom)); }
+.store-root .store-foot { margin-bottom: calc(-64px - env(safe-area-inset-bottom)); padding-bottom: calc(64px + env(safe-area-inset-bottom)); }
+@media (min-width: 760px) {
+  .mob-nav { display: none !important; }
+  .store-root { padding-bottom: 0; }
+  .store-root .store-foot { margin-bottom: 0; padding-bottom: 0; }
+}
+@media (max-width: 560px) {
+  .pgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px 12px; }
+  .card-row { flex-direction: column; align-items: stretch; gap: 8px; }
+  .card-add { width: 100%; justify-content: center; padding: 9px 0 !important; }
+}
+.ck-label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; font-weight: 600; color: var(--ink-2, #555); }
+.ck-input { width: 100%; height: 48px; padding: 0 14px; border: 1px solid #d9d9d4; border-radius: 10px; background: #fff; font: inherit; font-size: 16px; font-weight: 400; color: #111; outline: none; transition: border-color .15s, box-shadow .15s; }
+.ck-input:focus { border-color: var(--green, #1e7a46); box-shadow: 0 0 0 3px rgba(30,122,70,.12); }
+.ck-input::placeholder { color: #aaa; }

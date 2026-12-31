@@ -3,10 +3,37 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#0a0f1e" />
+  <meta name="theme-color" content="#11311f" />
   <title>Esterea Home</title>
+  <meta name="description" content="Curated home décor and interior styling in Accra, Ghana. Shop online with Mobile Money and get delivery anywhere in Ghana." />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+  <script>
+    // Only the admin is an installable app: shoppers on the storefront are
+    // never offered "Esterea Admin". Runs during parsing, so browsers see the
+    // manifest as if it were static. The install prompt is captured here
+    // because it can fire before the admin bundle has loaded.
+    (function () {
+      if (location.hash.indexOf('#/admin') !== 0) return
+      var h = document.head, add = function (tag, attrs) { var el = document.createElement(tag); for (var k in attrs) el.setAttribute(k, attrs[k]); h.appendChild(el) }
+      add('link', { rel: 'manifest', href: '/admin.webmanifest' })
+      add('meta', { name: 'apple-mobile-web-app-capable', content: 'yes' })
+      add('meta', { name: 'mobile-web-app-capable', content: 'yes' })
+      add('meta', { name: 'apple-mobile-web-app-title', content: 'Esterea' })
+      add('meta', { name: 'apple-mobile-web-app-status-bar-style', content: 'default' })
+      window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); window.__installPrompt = e; window.dispatchEvent(new Event('installable')) })
+    })()
+  </script>
+  <link rel="canonical" href="https://estereahome.com/" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Esterea Home" />
+  <meta property="og:title" content="Esterea Home — décor & interior styling, Accra" />
+  <meta property="og:description" content="Curated home décor and interior styling. Delivered anywhere in Ghana." />
+  <meta property="og:url" content="https://estereahome.com/" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="preconnect" href="https://tgdtjfquwbtvfsdnvvgm.supabase.co" crossorigin />
+  <link rel="preconnect" href="https://res.cloudinary.com" />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
 </head>
 <body>

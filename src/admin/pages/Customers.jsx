@@ -40,7 +40,7 @@ export default function Customers() {
       <Panel>
         {loading ? <Spinner /> : (
           <Table columns={[{ label: 'Name' }, { label: 'Phone' }, { label: 'Notes' }, { label: 'Added' }, { label: '', align: 'right' }]} rows={list}
-            empty={<Empty icon="users" title="No customers yet" sub="Run the SUPABASE_SETUP.sql if this section is unexpectedly empty." />}
+            empty={<Empty icon="users" title="No customers yet" sub="Run DATABASE_SETUP.sql if this section is unexpectedly empty." />}
             renderRow={c => (
               <tr key={c.id}>
                 <td style={{ fontWeight: 600 }}>{c.name}</td>

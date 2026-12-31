@@ -11,12 +11,14 @@ async function loadDashboard() {
   const weekStart = (() => { const d = new Date(now); d.setDate(now.getDate() - 6); return dayKey(d) })()
   const mKey = monthKey(now)
 
-  const [{ data: prods }, { data: sales }, { data: expenses }] = await Promise.all([
+  const [{ data: prods }, { data: sales }, { data: expenses }, { data: online }] = await Promise.all([
     supabase.from('products').select('name,quantity,price,cost_price,category,image'),
     supabase.from('sales').select('total,profit,payment,date,receipt_no,customer_name').eq('voided', false).order('date', { ascending: false }),
     supabase.from('expenses').select('amount,date'),
+    supabase.from('whatsapp_orders').select('total,status,date,created_at').in('status', ['Paid', 'Completed']),
   ])
   const pr = prods || [], s = sales || [], e = expenses || []
+  const o = (online || []).map(x => ({ ...x, date: x.date || x.created_at }))
 
   const inDay = x => x.date?.startsWith(t)
   const inWeek = x => x.date >= weekStart
@@ -33,8 +35,9 @@ async function loadDashboard() {
   }
 
   // payment split
-  const pays = { Cash: 0, MoMo: 0, Paystack: 0, Split: 0 }
+  const pays = { Cash: 0, MoMo: 0, Paystack: 0, Online: 0 }
   monthSales.forEach(x => { const p = x.payment || 'Cash'; pays[p] = (pays[p] || 0) + Number(x.total || 0) })
+  pays.Online = sum(o.filter(inMonth))
   const payTotal = Object.values(pays).reduce((a, b) => a + b, 0) || 1
 
   const monthRev = sum(monthSales)
@@ -46,6 +49,8 @@ async function loadDashboard() {
     month: monthRev, monthCount: monthSales.length,
     allTime: sum(s), allCount: s.length,
     todayProfit: sum(todaySales, 'profit'),
+    todayExp: sum(e.filter(inDay), 'amount'),
+    onlineToday: sum(o.filter(inDay)),
     profitMargin: monthRev > 0 ? (sum(monthSales, 'profit') / monthRev * 100) : 0,
     stockVal: pr.reduce((a, x) => a + Number(x.cost_price || x.price || 0) * Number(x.quantity || 0), 0),
     outCount: pr.filter(x => (x.quantity || 0) === 0).length,
@@ -57,24 +62,24 @@ async function loadDashboard() {
   }
 }
 
-export default function Dashboard({ onNav }) {
+export default function Dashboard({ onNav, session }) {
   const { data: d, loading } = useAsync(loadDashboard)
   if (loading || !d) return <Spinner />
 
   const maxBar = Math.max(...d.days.map(x => x.val), 1)
-  const PAYS = [['Cash', d.pays.Cash], ['MoMo', d.pays.MoMo], ['Paystack', d.pays.Paystack], ['Split', d.pays.Split]]
+  const PAYS = [['Cash', d.pays.Cash], ['MoMo', d.pays.MoMo], ['Paystack (in store)', d.pays.Paystack], ['Online orders', d.pays.Online]]
 
   return (
     <div>
       <div className="mb18">
-        <h1 className="pagehead__title">{greeting()}, Admin</h1>
+        <h1 className="pagehead__title">{greeting()}, {session?.name || 'Admin'}</h1>
         <p className="pagehead__sub">{fmtDate(new Date(), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</p>
       </div>
 
       {d.outCount > 0 && <div className="mb18"><AlertBanner count={d.outCount} label="Products out of stock" onClick={() => onNav('products')} /></div>}
 
       <div className="statcards mb18">
-        <StatCard index={0} label="Today" value={ghs(d.today)} sub={`${d.todayCount} sales`} />
+        <StatCard index={0} label="Today (in store)" value={ghs(d.today)} sub={`${d.todayCount} sales${d.onlineToday > 0 ? ` · +${ghs(d.onlineToday)} online` : ''}`} />
         <StatCard index={1} label="This Week" value={ghs(d.week)} sub={`${d.weekCount} sales`} />
         <StatCard index={2} label="This Month" value={ghs(d.month)} sub={`${d.monthCount} sales`} />
         <StatCard index={3} label="All Time" value={ghs(d.allTime)} sub={`${d.allCount} total`} />
@@ -82,7 +87,7 @@ export default function Dashboard({ onNav }) {
 
       <div className="subcards mb22">
         <SubCard label="Today's Profit" value={ghs(d.todayProfit)} />
-        <SubCard label="Net Today" value={ghs(d.todayProfit)} />
+        <SubCard label="Net Today" value={ghs(d.todayProfit - d.todayExp)} tone={d.todayProfit - d.todayExp >= 0 ? undefined : 'bad'} />
         <SubCard label="Profit Margin" value={`${d.profitMargin.toFixed(1)}%`} tone={d.profitMargin > 0 ? 'good' : 'bad'} />
         <SubCard label="Stock Value" value={ghs(d.stockVal)} />
       </div>
@@ -102,7 +107,7 @@ export default function Dashboard({ onNav }) {
             ))}
           </div>
         </Panel>
-        <Panel title="Payment Split (This Month)" pad>
+        <Panel title="Revenue by Channel (This Month)" pad>
           {PAYS.map(([name, val]) => (
             <div key={name} className="split">
               <div className="split__top"><span className="split__name">{name}</span><span className="split__val">{ghs(val)} ({(val / d.payTotal * 100).toFixed(0)}%)</span></div>
@@ -111,7 +116,7 @@ export default function Dashboard({ onNav }) {
           ))}
           <div className="split__foot">
             <div className="split__footrow"><span className="cell-dim">Month Expenses</span><span style={{ color: 'var(--bad)', fontWeight: 600 }}>{ghs(d.monthExp)}</span></div>
-            <div className="split__footrow"><span className="cell-dim">Net Profit</span><span style={{ color: 'var(--good)', fontWeight: 600 }}>{ghs(d.netProfit)}</span></div>
+            <div className="split__footrow"><span className="cell-dim">Net Profit (in store)</span><span style={{ color: d.netProfit >= 0 ? 'var(--good)' : 'var(--bad)', fontWeight: 600 }}>{ghs(d.netProfit)}</span></div>
           </div>
         </Panel>
       </div>

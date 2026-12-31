@@ -29,7 +29,7 @@ export default function Bookings() {
       <Panel>
         {loading ? <Spinner /> : (
           <Table columns={[{ label: 'When' }, { label: 'Customer' }, { label: 'Service' }, { label: 'Message' }, { label: 'Status' }, { label: 'Update', align: 'right' }]} rows={list}
-            empty={<Empty icon="invoice" title="No bookings yet" sub="Run SERVICES_SETUP.sql if this is unexpectedly empty. Requests from the website appear here." />}
+            empty={<Empty icon="invoice" title="No bookings yet" sub="Run DATABASE_SETUP.sql if this is unexpectedly empty. Requests from the website appear here." />}
             renderRow={b => (
               <tr key={b.id}>
                 <td className="cell-dim">{fmtDateTime(b.created_at)}</td>

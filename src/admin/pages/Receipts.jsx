@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { ghs, fmtDateTime } from '../lib/format'
 import { useAsync, toast } from '../lib/hooks'
+import { adjustStockLines } from '../lib/stock'
 import { Button, SearchBar, Spinner, Empty, Badge } from '../ui'
 import { PageHeader, Panel, Table } from '../ui/Layout'
 import Modal from '../ui/Modal'
@@ -16,10 +17,15 @@ export default function Receipts() {
   const list = (data || []).filter(s => !search || s.receipt_no?.toLowerCase().includes(search.toLowerCase()) || (s.customer_name || '').toLowerCase().includes(search.toLowerCase()))
 
   async function voidSale(s) {
-    if (!confirm(`Void receipt ${s.receipt_no}? This cannot be undone.`)) return
-    const { error } = await supabase.from('sales').update({ voided: true }).eq('id', s.id)
+    if (!confirm(`Void receipt ${s.receipt_no}? Its items go back into stock. This cannot be undone.`)) return
+    // Only the request that flips voided false→true returns stock, so a
+    // double-click or a second till can't restock the same sale twice.
+    const { data: flipped, error } = await supabase.from('sales').update({ voided: true }).eq('id', s.id).eq('voided', false).select('id')
     if (error) return toast(error.message, 'bad')
-    toast('Receipt voided', 'good'); setDetail(null); reload()
+    const stockErr = flipped?.length ? await adjustStockLines(s.items, +1) : null
+    if (stockErr) toast(`Receipt voided, but stock was not returned: ${stockErr.message}`, 'bad')
+    else toast('Receipt voided · stock returned', 'good')
+    setDetail(null); reload()
   }
 
   return (

@@ -26,7 +26,9 @@ export function useAsync(loader, deps = []) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   const loaderRef = useRef(loader)
-  loaderRef.current = loader
+  // Keep the latest loader without re-running it. Declared before the load
+  // effect below, so it is always current by the time that effect fires.
+  useEffect(() => { loaderRef.current = loader })
 
   const reload = useCallback(async () => {
     setLoading(true); setError(null)

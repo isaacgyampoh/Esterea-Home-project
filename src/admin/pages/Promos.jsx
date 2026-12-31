@@ -26,7 +26,7 @@ export default function Promos() {
 
   async function save() {
     setSaving(true)
-    const { id, products, ...d } = editing
+    const { id, products: _joined, ...d } = editing
     const res = id ? await supabase.from('promos').update(d).eq('id', id) : await supabase.from('promos').insert(d)
     setSaving(false)
     if (res.error) return toast(res.error.message, 'bad')

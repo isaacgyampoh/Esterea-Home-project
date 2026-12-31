@@ -1,3 +1,4 @@
+import { Children, cloneElement, isValidElement } from 'react'
 import Icon from './Icon'
 
 /* ─── Page header (title + optional action) ─── */
@@ -29,16 +30,29 @@ export function Panel({ title, link, count, children, pad }) {
   )
 }
 
-/* ─── Responsive table (always horizontally scrollable on small screens) ─── */
+/* Tag each cell with its column label so phones can show the table as
+   stacked label/value cards (see .tbl--cards in admin.css). */
+function labelCells(row, columns) {
+  if (!isValidElement(row)) return row
+  let i = 0
+  const cells = Children.map(row.props.children, cell => {
+    if (!isValidElement(cell) || cell.type !== 'td') return cell
+    const col = columns[i++] || {}
+    return cloneElement(cell, { 'data-label': col.label || '', 'data-role': !col.label || /^actions?$/i.test(col.label) ? 'actions' : undefined })
+  })
+  return cloneElement(row, undefined, cells)
+}
+
+/* ─── Responsive table: scrolls on tablets, becomes cards on phones ─── */
 export function Table({ columns, rows, renderRow, empty }) {
   if (!rows?.length) return empty || null
   return (
     <div className="tblwrap">
-      <table className="tbl">
+      <table className="tbl tbl--cards">
         <thead>
           <tr>{columns.map((c, i) => <th key={i} style={c.align ? { textAlign: c.align } : undefined}>{c.label}</th>)}</tr>
         </thead>
-        <tbody>{rows.map((r, i) => renderRow(r, i))}</tbody>
+        <tbody>{rows.map((r, i) => labelCells(renderRow(r, i), columns))}</tbody>
       </table>
     </div>
   )

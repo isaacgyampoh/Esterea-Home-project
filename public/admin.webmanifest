@@ -1,0 +1,22 @@
+{
+  "id": "/?app=esterea-admin",
+  "name": "Esterea Admin",
+  "short_name": "Esterea",
+  "description": "Point of sale, orders and inventory for Esterea Home.",
+  "start_url": "/?source=pwa#/admin",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#f6f5ef",
+  "theme_color": "#11311f",
+  "categories": ["business", "productivity"],
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Point of Sale", "url": "/?source=pwa#/admin", "icons": [{ "src": "/icons/badge-96.png", "sizes": "96x96", "type": "image/png" }] }
+  ]
+}

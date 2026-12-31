@@ -20,7 +20,7 @@ export default function Services() {
 
   async function save() {
     setSaving(true)
-    const { id, created_at, ...d } = editing
+    const { id, created_at: _created, ...d } = editing
     const res = id ? await supabase.from('services').update(d).eq('id', id) : await supabase.from('services').insert(d)
     setSaving(false)
     if (res.error) return toast(res.error.message, 'bad')
@@ -39,7 +39,7 @@ export default function Services() {
       <Panel>
         {loading ? <Spinner /> : (
           <Table columns={[{ label: 'Service' }, { label: 'From' }, { label: 'Visible' }, { label: '', align: 'right' }]} rows={data || []}
-            empty={<Empty icon="pkg" title="No services yet" sub="Run SERVICES_SETUP.sql, then add or edit your services here." />}
+            empty={<Empty icon="pkg" title="No services yet" sub="Run DATABASE_SETUP.sql, then add or edit your services here." />}
             renderRow={s => (
               <tr key={s.id}>
                 <td>
